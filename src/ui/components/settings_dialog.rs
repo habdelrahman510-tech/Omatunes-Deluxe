@@ -145,6 +145,12 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
             state.selected_tab == SettingsTab::Visualizer
         ),
         tab_button(
+            crate::ui::icons::ICON_GLOBE,
+            "Online",
+            SettingsTab::Online,
+            state.selected_tab == SettingsTab::Online
+        ),
+        tab_button(
             ICON_KEYBOARD,
             "Shortcuts",
             SettingsTab::Shortcuts,
@@ -1237,6 +1243,55 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
                 mode_settings_panel,
             ]
             .spacing(4)
+            .width(Length::Fill);
+
+            scrollable(panel).height(Length::Fill).into()
+        }
+
+        SettingsTab::Online => {
+            let panel = column![
+                text("Anonymous online music")
+                    .size(18)
+                    .font(UI_FONT_BOLD)
+                    .color(theme::accent()),
+                text(
+                    "No account, browser cookies or sign-in. Public/authorized material only; audio is cached locally before playback."
+                )
+                .size(12)
+                .color(theme::subtext()),
+                field_label("yt-dlp executable"),
+                text_input("yt-dlp", &state.ytdlp_path)
+                    .on_input(Message::SettingsYtdlpPathChanged)
+                    .padding(8)
+                    .width(Length::Fill),
+                field_label("Audio format selector"),
+                text_input("bestaudio/best", &state.online_audio_format)
+                    .on_input(Message::SettingsOnlineFormatChanged)
+                    .padding(8)
+                    .width(Length::Fill),
+                field_label("Fallback search results (1-50)"),
+                text_input("25", &state.online_search_limit)
+                    .on_input(Message::SettingsOnlineSearchLimitChanged)
+                    .padding(8)
+                    .width(Length::Fill),
+                field_label("Download directory"),
+                text_input("~/Music/Online", &state.online_download_dir)
+                    .on_input(Message::SettingsOnlineDownloadDirChanged)
+                    .padding(8)
+                    .width(Length::Fill),
+                field_label("Streaming cache files (5-500)"),
+                text_input("40", &state.online_cache_files)
+                    .on_input(Message::SettingsOnlineCacheFilesChanged)
+                    .padding(8)
+                    .width(Length::Fill),
+                checkbox(
+                    "Artist pages: popular songs first",
+                    state.online_popular_first,
+                )
+                .on_toggle(Message::SettingsOnlinePopularFirstChanged)
+                .text_size(13),
+            ]
+            .spacing(10)
             .width(Length::Fill);
 
             scrollable(panel).height(Length::Fill).into()

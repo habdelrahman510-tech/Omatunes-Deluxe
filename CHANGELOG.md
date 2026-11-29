@@ -4,6 +4,19 @@ All notable changes to this build of Omatunes. This fork is maintained by
 [prof.dog](https://github.com/habdelrahman510-tech); the projects it descends from are
 credited in [README.md](README.md).
 
+## [Unreleased]
+
+### Added
+
+- Anonymous YouTube Music integration in a new **Online** tab in both the main navigation and the right panel: paged song/album/playlist/artist search, collection browsing, radios, artist pages, public URL import, history, queue/play-next/save/download, artwork, synced lyrics and MPRIS parity.
+- Online audio is resolved with `yt-dlp` and cached before playback, so Omatunes' existing local-file engine, preload path and MPRIS pipeline remain the only player.
+- **Settings → Online** for the `yt-dlp` path, audio format selector, fallback result count, download directory, streaming cache size and artist popular-songs ordering.
+- Omatunes-native online history in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage.
+
+### Scope
+
+- Only public, authorized YouTube/YouTube Music material is supported. Sign-in, cookie import, DRM circumvention, bot-check bypass and Discord presence are deliberately excluded.
+
 ## [2.0.2] — 2026-11-15
 
 The product is written **Omatunes** now — capital O, everything else lowercase.

@@ -33,7 +33,8 @@ This build carries upstream Omatunes 1.2.1 and adds these things:
 ## Key Features
 
 - **Wide Format Support.** MP3, FLAC, OGG, Opus, WAV, AAC, M4A, AIFF — all decoded natively through [Symphonia](https://github.com/pdeljanov/Symphonia), no plugins or codecs to hunt down.
-- **Fully Offline & Private.** No telemetry, no accounts, no internet requirement to play a song. Your play counts, likes, and playlists live in one plain JSON file on disk, fully yours.
+- **Private Local Library.** No telemetry and no accounts. Your local play counts, likes, and playlists live in plain JSON on disk, fully yours. Local playback never needs the internet.
+- **Anonymous Online Music.** A dedicated **Online** tab in both the main navigation and the right panel searches YouTube Music without sign-in, browses songs/albums/playlists/artists, follows radios, imports URLs, caches audio through `yt-dlp`, and plays it through Omatunes' own engine, queue and MPRIS. Cookies, DRM and authenticated/private media are deliberately out of scope.
 - **Smart Playlists.** Build iTunes-style rule-based playlists — mix criteria like artist, genre, play count, liked status, or "last played within 2 weeks" — and let them keep themselves up to date as your library changes. No manual curation required.
 - **Customizable Library View.** Sort, filter, and browse by Artist, Album, or Genre. Drag columns into whatever order makes sense to you, group tracks dynamically by Album, Artist, Genre, or Year via a sleek fold-out capsule control, and let the table gracefully shrink its own columns as you resize the window instead of turning into a wall of wrapped text.
 - **Playlist Management.** Drag songs into the order you want, drag whole playlists around in the sidebar to prioritize your favorites, and add a song to any playlist right from the player controls — no need to dig through menus mid-listen.
@@ -68,6 +69,7 @@ The [USER_MANUAL.md](USER_MANUAL.md) covers everything in detail — every keybi
 | PipeWire or PulseAudio | Audio output runs through cpal |
 | D-Bus session bus | Needed for MPRIS2 — make sure `DBUS_SESSION_BUS_ADDRESS` is set |
 | Wayland or X11 | Built and tested on Hyprland, but plays nicely on GNOME, KDE, and standard X11 window managers too |
+| `yt-dlp` | Optional; required only for the Online tab's search fallback and audio caching |
 
 ---
 

@@ -24,3 +24,7 @@ pub fn library_cache() -> PathBuf {
 pub fn loudness() -> PathBuf {
     config_dir().join("loudness.json")
 }
+
+pub fn online_data() -> PathBuf {
+    config_dir().join("online.json")
+}

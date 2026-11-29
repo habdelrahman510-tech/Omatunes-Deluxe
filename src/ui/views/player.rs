@@ -388,6 +388,11 @@ pub fn tab_strip(state: &AppState) -> Element<'_, Message> {
                 crate::ui::icons::ICON_LYRICS,
                 "Lyrics"
             ),
+            tab_btn(
+                crate::app::RightPanelTab::Online,
+                crate::ui::icons::ICON_GLOBE,
+                "Online"
+            ),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -674,6 +679,7 @@ pub fn right_panel(state: &AppState) -> Option<Element<'_, Message>> {
             .height(Length::Fill)
             .into(),
         crate::app::RightPanelTab::Equalizer => crate::ui::views::eq::view(state),
+        crate::app::RightPanelTab::Online => crate::ui::views::online::view(state, true),
 
         crate::app::RightPanelTab::Lyrics => {
             let display_track =

@@ -4,6 +4,7 @@ pub mod config;
 pub mod db;
 pub mod library;
 pub mod locale;
+pub mod online;
 pub mod paths;
 pub mod stats;
 pub mod ui;

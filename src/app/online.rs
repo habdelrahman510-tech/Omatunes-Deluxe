@@ -1,0 +1,461 @@
+//! App-side glue for anonymous online playback.
+//!
+//! The provider module does the network work; this module converts results to
+//! Omatunes tracks, stages downloads into the local cache, and keeps the
+//! online-specific state out of the already enormous main app module.
+
+use super::*;
+use crate::online as provider;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OnlineMode {
+    #[default]
+    Search,
+    Collection,
+    History,
+}
+
+pub(super) fn is_current_token(token: u64, current: u64) -> bool {
+    token == current
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlinePrepareIntent {
+    Play,
+    PlayNext,
+    Queue,
+    Save,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct OnlineStore {
+    history: Vec<provider::OnlineResult>,
+}
+
+fn load_store() -> OnlineStore {
+    std::fs::read_to_string(crate::paths::online_data())
+        .ok()
+        .and_then(|text| serde_json::from_str::<OnlineStore>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_store(store: &OnlineStore) {
+    let path = crate::paths::online_data();
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(parent);
+    let tmp = path.with_extension("json.tmp");
+    let Ok(text) = serde_json::to_string_pretty(store) else {
+        return;
+    };
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+impl AppState {
+    pub(super) fn persist_online_queue(&mut self) {
+        let queue_paths: Vec<PathBuf> = self.queue.iter().map(|t| t.path.clone()).collect();
+        crate::db::write(|db| db.last_queue_paths = queue_paths);
+        self.publish_companion();
+    }
+
+    pub(super) fn load_online_history(&mut self) {
+        self.online_history = load_store().history;
+    }
+
+    pub(super) fn record_online_history(&mut self, result: &provider::OnlineResult) {
+        self.online_history
+            .retain(|item| item.video_id != result.video_id);
+        self.online_history.insert(0, result.clone());
+        self.online_history.truncate(100);
+        save_store(&OnlineStore {
+            history: self.online_history.clone(),
+        });
+    }
+
+    pub(super) fn online_search(&mut self) -> Task<Message> {
+        let query = self.online_query.trim().to_string();
+        if query.is_empty() {
+            self.online_status = "Type something to search YouTube Music.".into();
+            return Task::none();
+        }
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = "Searching…".into();
+        self.online_mode = OnlineMode::Search;
+        let kind = self.online_kind;
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || provider::search(kind, &query, &settings))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Search task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(page) => Message::OnlineSearchLoaded { token, page },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_more(&mut self) -> Task<Message> {
+        let Some(token_text) = self.online_continuation.clone() else {
+            return Task::none();
+        };
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = "Loading more…".into();
+        let kind = self.online_kind;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || provider::search_more(&token_text, kind))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Continuation task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(page) => Message::OnlineMoreLoaded { token, page },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_open_collection(
+        &mut self,
+        browse_id: String,
+        title: String,
+    ) -> Task<Message> {
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = format!("Opening {title}…");
+        self.online_mode = OnlineMode::Collection;
+        self.online_active_collection = Some(title.clone());
+        let task_title = title.clone();
+        self.online_results.clear();
+        self.online_collections.clear();
+        self.online_selected = None;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || provider::browse(&browse_id))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Browse task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(tracks) => Message::OnlineCollectionLoaded {
+                    token,
+                    title: task_title.clone(),
+                    tracks,
+                },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_radio(&mut self, seed: String) -> Task<Message> {
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = "Building a radio…".into();
+        self.online_mode = OnlineMode::Search;
+        self.online_active_collection = Some("Radio".into());
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || provider::radio(&seed))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Radio task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(tracks) => Message::OnlineCollectionLoaded {
+                    token,
+                    title: "Radio".into(),
+                    tracks,
+                },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_artist(&mut self, name: String) -> Task<Message> {
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = format!("Loading {name}…");
+        self.online_mode = OnlineMode::Search;
+        self.online_active_collection = Some(name.clone());
+        let popular_first = crate::config::get().online_popular_first;
+        let task_name = name.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    provider::artist_songs(&task_name, popular_first)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Artist task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(tracks) => Message::OnlineCollectionLoaded {
+                    token,
+                    title: name.clone(),
+                    tracks,
+                },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_import(&mut self) -> Task<Message> {
+        let url = self.online_import_query.trim().to_string();
+        if url.is_empty() {
+            self.online_status = "Paste a YouTube URL to import.".into();
+            return Task::none();
+        }
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = "Importing…".into();
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || provider::import_url(&url, &settings))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Import task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(tracks) => Message::OnlineImported { token, tracks },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    pub(super) fn online_prepare(
+        &mut self,
+        intent: OnlinePrepareIntent,
+        index: usize,
+    ) -> Task<Message> {
+        let Some(result) = self.online_results.get(index).cloned() else {
+            self.online_status = "Pick a result first.".into();
+            return Task::none();
+        };
+        // Play must not wait on the whole visible page. Queue deliberately
+        // stages a short run so preload has real files to work with.
+        let upcoming: Vec<provider::OnlineResult> = match intent {
+            OnlinePrepareIntent::Queue => self
+                .online_results
+                .iter()
+                .skip(index)
+                .take(5)
+                .cloned()
+                .collect(),
+            _ => vec![result.clone()],
+        };
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = "Preparing audio…".into();
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || prepare_results(upcoming, &settings))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Preparation task failed: {e}")))
+            },
+            move |result| Message::OnlinePrepareFinished {
+                token,
+                intent,
+                result,
+            },
+        )
+    }
+
+    pub(super) fn online_prefetch(&mut self) -> Task<Message> {
+        let Some(current) = self.current_track.as_ref() else {
+            return Task::none();
+        };
+        let Some(index) = self
+            .online_results
+            .iter()
+            .position(|r| r.library_id() == current.id)
+        else {
+            return Task::none();
+        };
+        let upcoming: Vec<provider::OnlineResult> = self
+            .online_results
+            .iter()
+            .skip(index + 1)
+            .take(3)
+            .cloned()
+            .collect();
+        if upcoming.is_empty() {
+            return Task::none();
+        }
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || prepare_results(upcoming, &settings))
+                    .await
+                    .unwrap_or_else(|_| Err("Prefetch failed".into()))
+            },
+            move |result| Message::OnlinePrefetchFinished {
+                token,
+                tracks: result.map(|(_, _, tracks)| tracks).unwrap_or_default(),
+            },
+        )
+    }
+
+    pub(super) fn online_download(&mut self, index: usize) -> Task<Message> {
+        let Some(result) = self.online_results.get(index).cloned() else {
+            self.online_status = "Pick a result first.".into();
+            return Task::none();
+        };
+        let token = self.online_token.wrapping_add(1);
+        self.online_token = token;
+        self.online_busy = true;
+        self.online_status = format!("Downloading {}…", result.title);
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    provider::download_audio(&result.video_id, &settings.download_dir, &settings)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Download task failed: {e}")))
+            },
+            move |result| Message::OnlineDownloadFinished { token, result },
+        )
+    }
+}
+
+/// Download the listed results into the streaming cache and build local-file
+/// tracks that the existing audio engine understands. The first returned track
+/// is the one the caller asked to play; the rest are the prefetched queue.
+fn prepare_results(
+    results: Vec<provider::OnlineResult>,
+    settings: &provider::OnlineSettings,
+) -> Result<(provider::OnlineResult, Track, Vec<Track>), String> {
+    let source = results
+        .first()
+        .cloned()
+        .ok_or_else(|| "No track prepared".to_string())?;
+    let mut prepared = Vec::new();
+    for (position, result) in results.into_iter().enumerate() {
+        let path = provider::cached_audio(&result.video_id)
+            .unwrap_or_else(|| provider::cache_path(&result.video_id));
+        if !path.is_file() {
+            provider::download_audio(&result.video_id, &provider::cache_dir(), settings)?;
+        }
+        let path = provider::cached_audio(&result.video_id).unwrap_or(path);
+        let cover = if position == 0 {
+            provider::fetch_thumbnail(&result)
+        } else {
+            None
+        };
+        let lyrics = if position == 0 {
+            provider::fetch_lyrics(&result.title, &result.artist).unwrap_or_default()
+        } else {
+            provider::Lyrics::default()
+        };
+        prepared.push(online_track(&result, path, cover, &lyrics));
+    }
+    let first = prepared
+        .first()
+        .cloned()
+        .ok_or_else(|| "No track prepared".to_string())?;
+    Ok((source, first, prepared))
+}
+
+pub(super) fn online_track(
+    result: &provider::OnlineResult,
+    path: PathBuf,
+    cover: Option<Vec<u8>>,
+    lyrics: &provider::Lyrics,
+) -> Track {
+    Track {
+        id: result.library_id(),
+        path,
+        title: result.title.clone(),
+        artist: result.artist.clone(),
+        album: if result.album.is_empty() {
+            "Online".into()
+        } else {
+            result.album.clone()
+        },
+        album_id: 0,
+        track_number: None,
+        disc_number: None,
+        duration: result.duration,
+        cover_data: cover,
+        genre: "Online".into(),
+        year: None,
+        play_count: 0,
+        liked: false,
+        date_played: Some(chrono::Utc::now().to_rfc3339()),
+        lyrics: lyrics_to_text(lyrics),
+    }
+}
+
+fn lyrics_to_text(lyrics: &provider::Lyrics) -> String {
+    lyrics
+        .lines
+        .iter()
+        .map(|(at, line)| {
+            let secs = at.as_secs_f64();
+            format!(
+                "[{:02}:{:05.2}] {}",
+                (secs / 60.0) as u64,
+                secs % 60.0,
+                line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result() -> provider::OnlineResult {
+        provider::OnlineResult {
+            video_id: "dQw4w9WgXcQ".into(),
+            title: "Never Gonna".into(),
+            artist: "Rick".into(),
+            album: String::new(),
+            duration: Duration::from_secs(211),
+            thumbnail: String::new(),
+            browse_id: None,
+            source_url: provider::watch_url("dQw4w9WgXcQ"),
+        }
+    }
+
+    #[test]
+    fn stale_online_tokens_are_rejected() {
+        assert!(is_current_token(7, 7));
+        assert!(!is_current_token(6, 7));
+    }
+
+    #[test]
+    fn cached_online_results_become_local_engine_tracks() {
+        let source = result();
+        let lyrics = provider::Lyrics {
+            synced: true,
+            lines: vec![(Duration::from_secs(90), "never gonna".into())],
+        };
+        let track = online_track(
+            &source,
+            PathBuf::from("/tmp/omatunes-online/dQw4w9WgXcQ.m4a"),
+            Some(vec![1, 2, 3]),
+            &lyrics,
+        );
+        assert_eq!(track.id, source.library_id());
+        assert_eq!(track.album, "Online");
+        assert_eq!(track.lyrics, "[01:30.00] never gonna");
+        assert!(track.cover_data.is_some());
+    }
+}

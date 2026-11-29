@@ -251,7 +251,7 @@ impl AppState {
                 .as_ref()
                 .and_then(|t| t.cover_data.clone())
         } else {
-            load_cover(&track.path)
+            load_cover(&track.path).or_else(|| track.cover_data.clone())
         };
         self.current_track = Some(track.clone());
         self.focus_playing_track(&track);
@@ -428,7 +428,10 @@ impl AppState {
         if let Some(canonical) = self.all_tracks.iter().find(|t| t.path == track.path) {
             track = canonical.clone();
         }
-        let cover_data = load_cover(&track.path);
+        // Online tracks carry downloaded thumbnail bytes; `load_cover` only
+        // knows about the local library. Keep provider artwork when there is
+        // no folder sleeve beside the cached audio file.
+        let cover_data = load_cover(&track.path).or_else(|| track.cover_data.clone());
         let track = Track {
             cover_data,
             ..track

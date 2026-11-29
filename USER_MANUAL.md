@@ -17,12 +17,13 @@ If you just want to get playing, the short version is: launch the app, add your 
 10. [ID3 Tag Editor](#id3-tag-editor)
 11. [Lyrics Tab in the Tag Editor](#lyrics-tab-in-the-tag-editor)
 12. [Online Lookup Helpers](#online-lookup-helpers)
-13. [Playlists & Smart Playlists](#playlists--smart-playlists)
-14. [Theming](#theming)
-15. [Waybar Integration](#waybar-integration)
-16. [Quickshell Integration](#Quickshell-Player-Module) 
-17. [Opening Files from a File Manager](#opening-files-from-a-file-manager)
-18. [Keybinding Reference](#keybinding-reference)
+13. [Anonymous Online Music](#anonymous-online-music)
+14. [Playlists & Smart Playlists](#playlists--smart-playlists)
+15. [Theming](#theming)
+16. [Waybar Integration](#waybar-integration)
+17. [Quickshell Integration](#Quickshell-Player-Module)
+18. [Opening Files from a File Manager](#opening-files-from-a-file-manager)
+19. [Keybinding Reference](#keybinding-reference)
 
 ---
 
@@ -216,6 +217,41 @@ Two shortcuts in the tag editor save you a trip to the browser's address bar:
 
 - **Search Lyrics Online** — opens [lrclib.net](https://lrclib.net) pre-filled with the current track's details, so you can grab synced lyrics and paste them straight back in.
 - **Search Cover Online** — opens a Google Images search pre-filled with `{artist} {album} album art`, for grabbing cover art to drop next to your files.
+
+---
+
+## Anonymous Online Music
+
+Omatunes has a dedicated **Online** tab in both the main navigation and the right panel. It uses YouTube Music's public web search/browse endpoints and `yt-dlp` to find and cache audio; it never asks for an account, imports browser cookies, stores credentials, or touches private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
+
+### Searching and browsing
+
+- Pick a search mode with the mode pill: **Songs**, **Albums**, **Playlists**, or **Artists**.
+- Type a query and press **Enter** or **Go**. Albums, playlists and artists appear as cards; clicking one opens its public page as a track list.
+- **More** continues a paged result set when YouTube provides a continuation token.
+- **Artist** loads a selected song's artist page; **Radio** builds a similar-song queue from that song.
+- **Import** accepts public `youtube.com`, `music.youtube.com` and `youtu.be` URLs. Playlists are flattened into playable tracks. Arbitrary hosts and login-style URLs are rejected before `yt-dlp` runs.
+
+### Playing, queueing, saving and downloading
+
+Select a result, then use **Play**, **Queue**, **Next**, **Save**, or **↓ Download**. Omatunes' local audio engine only plays files, so online audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Online` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork comes from the public thumbnail; synced lyrics are looked up from LRCLIB when available.
+
+History is stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. The streaming cache is capped by **Settings → Online → Streaming cache files**; it keeps the newest files and prunes the rest after a successful cache download.
+
+### Settings
+
+**Settings → Online** controls:
+
+| Setting | Purpose |
+|---|---|
+| `yt-dlp executable` | Name or absolute path of `yt-dlp` |
+| `Audio format selector` | `yt-dlp -f` selector, default `bestaudio/best` |
+| `Fallback search results` | Result count for the bare `yt-dlp` search fallback |
+| `Download directory` | Destination for **↓ Download** |
+| `Streaming cache files` | Maximum number of cached audio files |
+| `Artist pages: popular songs first` | Adds a public song search after browsing an artist page |
+
+`yt-dlp` runs with `--ignore-config` and no cookie, credential, login, PO token or browser flags. If a site demands sign-in or a bot check, Omatunes reports the error and moves on; it does not try to defeat that gate.
 
 ---
 

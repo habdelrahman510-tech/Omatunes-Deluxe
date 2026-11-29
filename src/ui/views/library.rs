@@ -14,7 +14,9 @@ use crate::ui::theme;
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let sidebar = folder_sidebar(state);
     let main_content: Element<'_, Message> =
-        if let Some(ref builder_state) = state.smart_playlist_builder {
+        if state.view_mode == ViewMode::Online {
+            crate::ui::views::online::view(state, false)
+        } else if let Some(ref builder_state) = state.smart_playlist_builder {
             let mut unique_artists: Vec<String> =
                 state.all_tracks.iter().map(|t| t.artist.clone()).collect();
             unique_artists.sort();
@@ -90,9 +92,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
     let total_width = state.sidebar_width.round() - 16.0;
     let available_width = total_width - 12.0;
-    let tab_width_1 = (available_width / 3.0).floor();
-    let tab_width_2 = (available_width / 3.0).floor();
-    let tab_width_3 = available_width - tab_width_1 - tab_width_2;
+    let tab_width_1 = (available_width / 4.0).floor();
+    let tab_width_2 = (available_width / 4.0).floor();
+    let tab_width_3 = (available_width / 4.0).floor();
+    let tab_width_4 = available_width - tab_width_1 - tab_width_2 - tab_width_3;
 
     let tab_btn = |mode: ViewMode, icon: &'static str, label: &'static str, width: f32| {
         let is_active = state.view_mode == mode && state.selected_playlist.is_none();
@@ -179,6 +182,12 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
             "Genres",
             tab_width_3
         ),
+        tab_btn(
+            ViewMode::Online,
+            crate::ui::icons::ICON_GLOBE,
+            "Online",
+            tab_width_4
+        ),
     ]
     .spacing(6.0)
     .align_y(Alignment::Center)
@@ -188,6 +197,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
         ViewMode::Artists | ViewMode::NowPlaying => "Search Artists...",
         ViewMode::Albums => "Search Albums...",
         ViewMode::Genres => "Search Genres...",
+        ViewMode::Online => "Search Online...",
     };
 
     let sidebar_search_clear_btn: Element<'_, Message> = if !state.sidebar_search.is_empty() {
@@ -590,6 +600,45 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
             };
             list_items.push(all_row_widget);
 
+            column(list_items).spacing(2).into()
+        }
+        ViewMode::Online => {
+            let mut list_items: Vec<Element<'_, Message>> = Vec::new();
+            list_items.push(
+                button(
+                    row![
+                        text(crate::ui::icons::ICON_GLOBE)
+                            .font(crate::ui::icons::NERD_FONT_MONO)
+                            .size(13)
+                            .color(theme::accent()),
+                        Space::with_width(6),
+                        text("Online Search")
+                            .color(theme::accent())
+                            .size(13)
+                            .font(crate::ui::icons::UI_FONT_BOLD),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::OnlineClear)
+                .style(iced::widget::button::text)
+                .width(Length::Fill)
+                .padding([6, 12])
+                .into(),
+            );
+            for result in state.online_history.iter().take(30) {
+                list_items.push(
+                    button(
+                        text(result.title.clone())
+                            .size(12)
+                            .color(theme::subtext()),
+                    )
+                    .on_press(Message::OnlineHistory)
+                    .style(iced::widget::button::text)
+                    .width(Length::Fill)
+                    .padding([5, 12])
+                    .into(),
+                );
+            }
             column(list_items).spacing(2).into()
         }
     };

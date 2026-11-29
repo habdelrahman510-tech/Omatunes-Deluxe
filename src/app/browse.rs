@@ -431,6 +431,11 @@ impl AppState {
                 ViewMode::NowPlaying => {
                     self.tracks = Arc::new(self.queue.clone());
                 }
+                ViewMode::Online => {
+                    // Online results live in `online_results`; the local track
+                    // list stays empty until tracks are prepared into cache.
+                    self.tracks = Arc::new(Vec::new());
+                }
             }
         }
 

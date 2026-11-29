@@ -162,6 +162,19 @@ pub struct Config {
     /// Watch the roots and rescan when files appear, change or vanish.
     #[serde(default = "default_watch_library")]
     pub watch_library: bool,
+    /// Anonymous online music. No cookies, credentials or account data.
+    #[serde(default = "default_ytdlp_path")]
+    pub ytdlp_path: String,
+    #[serde(default = "default_online_audio_format")]
+    pub online_audio_format: String,
+    #[serde(default = "default_online_search_limit")]
+    pub online_search_limit: usize,
+    #[serde(default = "default_online_download_dir")]
+    pub online_download_dir: String,
+    #[serde(default = "default_online_cache_files")]
+    pub online_cache_files: usize,
+    #[serde(default)]
+    pub online_popular_first: bool,
 }
 
 impl Default for Config {
@@ -195,6 +208,12 @@ impl Default for Config {
             crossfade_secs: 0.0,
             replaygain: crate::audio::ReplayGainMode::Off,
             watch_library: true,
+            ytdlp_path: "yt-dlp".into(),
+            online_audio_format: "bestaudio/best".into(),
+            online_search_limit: 25,
+            online_download_dir: "~/Music/Online".into(),
+            online_cache_files: 40,
+            online_popular_first: false,
         }
     }
 }
@@ -231,6 +250,18 @@ impl Config {
         self.music_dirs = roots;
         if let Some(first) = self.music_dirs.first() {
             self.music_dir = first.clone();
+        }
+    }
+
+    pub fn online_settings(&self) -> crate::online::OnlineSettings {
+        crate::online::OnlineSettings {
+            ytdlp_path: expand_tilde(self.ytdlp_path.trim())
+                .to_string_lossy()
+                .to_string(),
+            format: self.online_audio_format.clone(),
+            search_limit: self.online_search_limit.clamp(1, 50),
+            download_dir: expand_tilde(&self.online_download_dir),
+            cache_files: self.online_cache_files.clamp(5, 500),
         }
     }
 }
@@ -349,6 +380,14 @@ theme_source = "System"
 
 # Theme preset (used when theme_source = "Preset")
 theme_preset = "Nord"
+
+# Anonymous online music (no account, cookies or sign-in).
+# ytdlp_path = "yt-dlp"
+# online_audio_format = "bestaudio/best"
+# online_search_limit = 25
+# online_download_dir = "~/Music/Online"
+# online_cache_files = 40
+# online_popular_first = false
 "#;
 
 fn default_music_dir() -> String {
@@ -365,6 +404,26 @@ fn default_show_achievements_in_ui() -> bool {
 
 fn default_show_toasts() -> bool {
     true
+}
+
+fn default_ytdlp_path() -> String {
+    "yt-dlp".into()
+}
+
+fn default_online_audio_format() -> String {
+    "bestaudio/best".into()
+}
+
+fn default_online_search_limit() -> usize {
+    25
+}
+
+fn default_online_download_dir() -> String {
+    "~/Music/Online".into()
+}
+
+fn default_online_cache_files() -> usize {
+    40
 }
 
 fn default_visualizer_sensitivity() -> f32 {

@@ -1,0 +1,1130 @@
+//! Anonymous online music providers.
+//!
+//! Omatunes' audio engine decodes local files, so online results are resolved
+//! and cached on disk before they ever reach `AudioCommand::Play`. The YouTube
+//! Music calls here use the same public, anonymous web client surface that
+//! command-line players use. No account, cookie import, or authenticated media
+//! is supported.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+const YT_BASE: &str = "https://music.youtube.com/youtubei/v1";
+const SEARCH_FILTERS: [&str; 4] = [
+    "EgWKAQIIAWoMEA4QChADEAQQCRAF",               // songs
+    "EgWKAQIYAWoMEA4QChADEAQQCRAF",               // albums
+    "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D", // playlists
+    "EgWKAQIgAWoMEA4QChADEAQQCRAF",               // artists
+];
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+const DEFAULT_SEARCH_LIMIT: usize = 25;
+const DEFAULT_CACHE_FILES: usize = 40;
+const THUMB_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchKind {
+    Songs,
+    Albums,
+    Playlists,
+    Artists,
+}
+
+impl SearchKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Songs => "Songs",
+            Self::Albums => "Albums",
+            Self::Playlists => "Playlists",
+            Self::Artists => "Artists",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Songs => Self::Albums,
+            Self::Albums => Self::Playlists,
+            Self::Playlists => Self::Artists,
+            Self::Artists => Self::Songs,
+        }
+    }
+
+    fn filter(self) -> &'static str {
+        SEARCH_FILTERS[self.index()]
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Songs => 0,
+            Self::Albums => 1,
+            Self::Playlists => 2,
+            Self::Artists => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineResult {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: Duration,
+    pub thumbnail: String,
+    /// Browse id for albums, playlists and artist pages.
+    pub browse_id: Option<String>,
+    pub source_url: String,
+}
+
+impl OnlineResult {
+    fn from_yt_dlp(value: &Value) -> Option<Self> {
+        let id = value.get("id").and_then(Value::as_str)?.trim().to_string();
+        if !is_valid_id(&id) {
+            return None;
+        }
+        let mut artist = value
+            .get("artist")
+            .or_else(|| value.get("channel"))
+            .or_else(|| value.get("uploader"))
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown artist")
+            .trim()
+            .to_string();
+        if let Some(names) = value.get("artists").and_then(Value::as_array) {
+            let credited: Vec<String> = names
+                .iter()
+                .filter_map(|v| v.get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            if !credited.is_empty() {
+                artist = credited.join(", ");
+            }
+        }
+        artist = artist
+            .strip_suffix(" - Topic")
+            .unwrap_or(&artist)
+            .to_string();
+        let duration = value
+            .get("duration")
+            .and_then(Value::as_f64)
+            .map(|secs| Duration::from_secs(secs.max(0.0) as u64))
+            .unwrap_or_default();
+        let thumb = value
+            .get("thumbnail")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Some(Self {
+            source_url: watch_url(&id),
+            video_id: id,
+            title: value
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown track")
+                .trim()
+                .to_string(),
+            artist,
+            album: value
+                .get("album")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            duration,
+            thumbnail: thumb,
+            browse_id: None,
+        })
+    }
+
+    /// Stable local-library id, derived from provider identity rather than the
+    /// cache filename (which may have a different extension after a resolver
+    /// change).
+    pub fn library_id(&self) -> i64 {
+        stable_id("youtube", &self.video_id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineCollection {
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub kind: SearchKind,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchPage {
+    pub tracks: Vec<OnlineResult>,
+    pub collections: Vec<OnlineCollection>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Lyrics {
+    pub synced: bool,
+    pub lines: Vec<(Duration, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OnlineSettings {
+    pub ytdlp_path: String,
+    pub format: String,
+    pub search_limit: usize,
+    pub download_dir: PathBuf,
+    pub cache_files: usize,
+}
+
+impl Default for OnlineSettings {
+    fn default() -> Self {
+        Self {
+            ytdlp_path: "yt-dlp".into(),
+            format: "bestaudio/best".into(),
+            search_limit: DEFAULT_SEARCH_LIMIT,
+            download_dir: dirs_home().join("Music/Online"),
+            cache_files: DEFAULT_CACHE_FILES,
+        }
+    }
+}
+
+pub fn watch_url(id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={id}")
+}
+
+pub fn is_valid_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn stable_id(provider: &str, key: &str) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (provider, key).hash(&mut hasher);
+    let id = (hasher.finish() & 0x7fff_ffff_ffff_ffff) as i64;
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
+
+pub fn cache_dir() -> PathBuf {
+    cache_home().join("omatunes/online/youtube")
+}
+
+pub fn cache_path(id: &str) -> PathBuf {
+    cache_dir().join(format!("{id}.audio"))
+}
+
+pub fn cached_audio(id: &str) -> Option<PathBuf> {
+    let dir = cache_dir();
+    let direct = cache_path(id);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(&dir).ok()?;
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s == id)
+                    .unwrap_or(false)
+        })
+        .collect();
+    found.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+    found.pop()
+}
+
+pub fn prune_cache(keep: usize) {
+    let Ok(entries) = std::fs::read_dir(cache_dir()) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter_map(|p| p.metadata().and_then(|m| m.modified()).ok().map(|t| (t, p)))
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(t, _)| *t);
+    let excess = files.len() - keep;
+    for (_, path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(12))
+            .user_agent(UA)
+            .build()
+    })
+}
+
+fn client_version() -> String {
+    chrono::Utc::now().format("1.%Y%m%d.01.00").to_string()
+}
+
+fn context() -> Value {
+    json!({
+        "client": {
+            "clientName": "WEB_REMIX",
+            "clientVersion": client_version(),
+            "hl": "en",
+            "gl": "US",
+        }
+    })
+}
+
+fn post(path: &str, body: Value) -> Result<Value, String> {
+    let url = format!("{YT_BASE}/{path}?prettyPrint=false");
+    let response = agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("Origin", "https://music.youtube.com")
+        .set("Referer", "https://music.youtube.com/")
+        .set("X-Youtube-Client-Name", "67")
+        .set("X-Youtube-Client-Version", &client_version())
+        .send_json(body)
+        .map_err(|e| format!("YouTube request failed: {e}"))?;
+    response
+        .into_json::<Value>()
+        .map_err(|e| format!("YouTube returned unreadable JSON: {e}"))
+}
+
+pub fn search(
+    kind: SearchKind,
+    query: &str,
+    settings: &OnlineSettings,
+) -> Result<SearchPage, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(SearchPage::default());
+    }
+    let response = post(
+        "search",
+        json!({ "query": query, "params": kind.filter(), "context": context() }),
+    )?;
+    let mut page = parse_search_response(&response, kind);
+    if page.tracks.is_empty() && page.collections.is_empty() && kind == SearchKind::Songs {
+        page.tracks = yt_dlp_search(query, settings.search_limit, settings)?;
+    }
+    Ok(page)
+}
+
+pub fn search_more(token: &str, kind: SearchKind) -> Result<SearchPage, String> {
+    if token.is_empty() {
+        return Ok(SearchPage::default());
+    }
+    let url = format!("{YT_BASE}/search?prettyPrint=false&ctoken={token}&continuation={token}");
+    let response = agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("Origin", "https://music.youtube.com")
+        .set("Referer", "https://music.youtube.com/")
+        .set("X-Youtube-Client-Name", "67")
+        .set("X-Youtube-Client-Version", &client_version())
+        .send_json(json!({ "context": context() }))
+        .map_err(|e| format!("YouTube continuation failed: {e}"))?
+        .into_json::<Value>()
+        .map_err(|e| format!("YouTube continuation returned bad JSON: {e}"))?;
+    let mut page = parse_search_response(&response, kind);
+    page.continuation = None;
+    Ok(page)
+}
+
+pub fn browse(browse_id: &str) -> Result<Vec<OnlineResult>, String> {
+    if browse_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tracks = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_tokens = HashSet::new();
+    let mut token: Option<String> = None;
+    loop {
+        let (body, path) = if let Some(ref tok) = token {
+            (
+                json!({ "context": context() }),
+                format!("browse?prettyPrint=false&ctoken={tok}&continuation={tok}"),
+            )
+        } else {
+            (
+                json!({ "browseId": browse_id, "context": context() }),
+                "browse?prettyPrint=false".to_string(),
+            )
+        };
+        let response = post(&path, body)?;
+        for item in find_all(&response, "musicResponsiveListItemRenderer") {
+            if let Some(track) = parse_list_item(item) {
+                if seen_ids.insert(track.video_id.clone()) {
+                    tracks.push(track);
+                }
+            }
+        }
+        let next = find_continuation(&response);
+        match next {
+            Some(next) if seen_tokens.insert(next.clone()) => token = Some(next),
+            _ => break,
+        }
+        if tracks.len() >= 500 {
+            break;
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Nothing playable was found on that page".into());
+    }
+    Ok(tracks)
+}
+
+pub fn artist_songs(name: &str, popular_first: bool) -> Result<Vec<OnlineResult>, String> {
+    let mut tracks = Vec::new();
+    let page = search(SearchKind::Artists, name, &OnlineSettings::default())?;
+    let artist = page
+        .collections
+        .iter()
+        .find(|c| c.title.eq_ignore_ascii_case(name))
+        .or_else(|| page.collections.first());
+    if let Some(artist) = artist {
+        tracks.extend(browse(&artist.browse_id).unwrap_or_default());
+    }
+    if popular_first {
+        let query = format!("{name} songs");
+        let mut found = search(SearchKind::Songs, &query, &OnlineSettings::default())?.tracks;
+        found.retain(|t| {
+            t.artist.eq_ignore_ascii_case(name)
+                || t.artist.split(", ").any(|a| a.eq_ignore_ascii_case(name))
+        });
+        let mut seen: HashSet<String> = tracks.iter().map(|t| t.video_id.clone()).collect();
+        for track in found {
+            if seen.insert(track.video_id.clone()) {
+                tracks.push(track);
+            }
+        }
+    }
+    if tracks.is_empty() {
+        return Err(format!("No songs found for {name}"));
+    }
+    Ok(tracks)
+}
+
+pub fn radio(seed: &str) -> Result<Vec<OnlineResult>, String> {
+    if !is_valid_id(seed) {
+        return Err("That track cannot start a radio".into());
+    }
+    let initial = json!({
+        "videoId": seed,
+        "playlistId": format!("RDAMVM{seed}"),
+        "params": "wAEB",
+        "isAudioOnly": true,
+        "enablePersistentPlaylistPanel": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "context": context(),
+    });
+    let mut response = post("next", initial)?;
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    let mut tokens = HashSet::new();
+    for _ in 0..4 {
+        for renderer in find_all(&response, "playlistPanelVideoRenderer") {
+            if let Some(track) = parse_panel_item(renderer) {
+                if seen.insert(track.video_id.clone()) {
+                    tracks.push(track);
+                }
+            }
+        }
+        let Some(token) = find_continuation(&response) else {
+            break;
+        };
+        if !tokens.insert(token.clone()) || tracks.len() >= 50 {
+            break;
+        }
+        let url = format!("{YT_BASE}/next?prettyPrint=false&ctoken={token}&continuation={token}");
+        response = agent()
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .set("Origin", "https://music.youtube.com")
+            .set("Referer", "https://music.youtube.com/")
+            .set("X-Youtube-Client-Name", "67")
+            .set("X-Youtube-Client-Version", &client_version())
+            .send_json(json!({ "context": context() }))
+            .map_err(|e| format!("Radio continuation failed: {e}"))?
+            .into_json::<Value>()
+            .map_err(|e| format!("Radio continuation returned bad JSON: {e}"))?;
+    }
+    if tracks.is_empty() {
+        return Err("No similar songs found".into());
+    }
+    Ok(tracks)
+}
+
+pub fn import_url(url: &str, settings: &OnlineSettings) -> Result<Vec<OnlineResult>, String> {
+    if !is_supported_import_url(url) {
+        return Err("Only public YouTube and YouTube Music URLs can be imported".into());
+    }
+    parse_ytdlp_lines(&run_ytdlp(
+        settings,
+        &[
+            "--flat-playlist",
+            "--dump-json",
+            "--no-warnings",
+            "--ignore-errors",
+            url,
+        ],
+    )?)
+}
+
+pub fn yt_dlp_search(
+    query: &str,
+    limit: usize,
+    settings: &OnlineSettings,
+) -> Result<Vec<OnlineResult>, String> {
+    let target = format!("ytsearch{limit}:{query}");
+    parse_ytdlp_lines(&run_ytdlp(
+        settings,
+        &[
+            "--flat-playlist",
+            "--dump-json",
+            "--no-warnings",
+            "--ignore-errors",
+            &target,
+        ],
+    )?)
+}
+
+pub fn parse_ytdlp_lines(text: &str) -> Result<Vec<OnlineResult>, String> {
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("ERROR:") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(track) = OnlineResult::from_yt_dlp(&value) {
+            if seen.insert(track.video_id.clone()) {
+                tracks.push(track);
+            }
+        }
+    }
+    Ok(tracks)
+}
+
+/// Resolve a direct stream URL. Kept for diagnostics and future backends; the
+/// current engine plays the cached file returned by [`download_audio`].
+pub fn resolve_stream(id: &str, settings: &OnlineSettings) -> Result<String, String> {
+    if !is_valid_id(id) {
+        return Err("Invalid video id".into());
+    }
+    let stdout = run_ytdlp(
+        settings,
+        &[
+            "-f",
+            &settings.format,
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            "-g",
+            &watch_url(id),
+        ],
+    )?;
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("http://") || line.starts_with("https://"))
+        .map(str::to_string)
+        .ok_or_else(|| last_error(&stdout, "No playable audio stream was found"))
+}
+
+pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result<PathBuf, String> {
+    if !is_valid_id(id) {
+        return Err("Invalid video id".into());
+    }
+    let is_stream_cache = dir == cache_dir();
+    if is_stream_cache {
+        prune_cache(settings.cache_files);
+    }
+    if let Some(path) = audio_in_dir(dir, id) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create audio cache: {e}"))?;
+    let dir_text = dir.to_string_lossy().to_string();
+    let output = format!("{id}.%(ext)s");
+    let url = watch_url(id);
+    run_ytdlp(
+        settings,
+        &[
+            "-f",
+            &settings.format,
+            "--no-playlist",
+            "--no-warnings",
+            "--no-progress",
+            "--no-mtime",
+            "--paths",
+            &dir_text,
+            "-o",
+            &output,
+            "--",
+            &url,
+        ],
+    )?;
+    audio_in_dir(dir, id).ok_or_else(|| "yt-dlp finished without an audio file".into())
+}
+
+pub fn fetch_thumbnail(result: &OnlineResult) -> Option<Vec<u8>> {
+    let url = if result.thumbnail.starts_with("http") {
+        result.thumbnail.clone()
+    } else {
+        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", result.video_id)
+    };
+    let mut reader = agent()
+        .get(&url)
+        .call()
+        .ok()?
+        .into_reader()
+        .take(THUMB_MAX_BYTES + 1);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > THUMB_MAX_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+pub fn fetch_lyrics(title: &str, artist: &str) -> Result<Lyrics, String> {
+    let artist = artist.split(", ").next().unwrap_or(artist);
+    let url = format!(
+        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        urlencode(title),
+        urlencode(artist)
+    );
+    let value: Value = agent()
+        .get(&url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Lyrics lookup failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Lyrics response was unreadable: {e}"))?;
+    let Some(items) = value.as_array() else {
+        return Ok(Lyrics::default());
+    };
+    for item in items {
+        let synced = item
+            .get("syncedLyrics")
+            .and_then(Value::as_str)
+            .map(|s| parse_lrc(s))
+            .unwrap_or_default();
+        if !synced.is_empty() {
+            return Ok(Lyrics {
+                synced: true,
+                lines: synced,
+            });
+        }
+    }
+    if let Some(plain) = items
+        .first()
+        .and_then(|i| i.get("plainLyrics"))
+        .and_then(Value::as_str)
+    {
+        return Ok(Lyrics {
+            synced: false,
+            lines: vec![(Duration::ZERO, plain.to_string())],
+        });
+    }
+    Ok(Lyrics::default())
+}
+
+pub fn parse_lrc(source: &str) -> Vec<(Duration, String)> {
+    let mut lines = Vec::new();
+    for line in source.lines() {
+        let line = line.trim();
+        if !line.starts_with('[') {
+            continue;
+        }
+        let Some(close) = line.find(']') else {
+            continue;
+        };
+        let Some(secs) = parse_clock(&line[1..close]) else {
+            continue;
+        };
+        let text = line[close + 1..].trim();
+        if !text.is_empty() {
+            lines.push((Duration::from_secs_f64(secs), text.to_string()));
+        }
+    }
+    lines.sort_by_key(|(at, _)| *at);
+    lines
+}
+
+fn parse_clock(text: &str) -> Option<f64> {
+    let (mins, secs) = text.split_once(':')?;
+    let mins: f64 = mins.trim().parse().ok()?;
+    let secs: f64 = secs.trim().parse().ok()?;
+    Some(mins * 60.0 + secs)
+}
+
+fn run_ytdlp(settings: &OnlineSettings, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(&settings.ytdlp_path)
+        .arg("--ignore-config")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start {}: {e}", settings.ytdlp_path))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(last_error(&format!("{stdout}\n{stderr}"), "yt-dlp failed"))
+}
+
+fn last_error(output: &str, fallback: &str) -> String {
+    output
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("ERROR:"))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn audio_in_dir(dir: &Path, id: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s == id)
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+    files.pop()
+}
+
+/// Import accepts public YouTube( Music ) links only. This keeps `yt-dlp` from
+/// being handed arbitrary sites or login-bearing endpoints by a stray paste.
+pub fn is_supported_import_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "youtube.com" | "www.youtube.com" | "music.youtube.com" | "youtu.be"
+    )
+}
+
+fn urlencode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn parse_search_response(value: &Value, kind: SearchKind) -> SearchPage {
+    let mut page = SearchPage {
+        continuation: find_continuation(value),
+        ..SearchPage::default()
+    };
+    let mut seen_tracks = HashSet::new();
+    let mut seen_collections = HashSet::new();
+    for renderer in find_all(value, "musicResponsiveListItemRenderer") {
+        match kind {
+            SearchKind::Songs => {
+                if let Some(track) = parse_list_item(renderer) {
+                    if seen_tracks.insert(track.video_id.clone()) {
+                        page.tracks.push(track);
+                    }
+                }
+            }
+            _ => {
+                if let Some(collection) = parse_collection(renderer, kind) {
+                    if seen_collections.insert(collection.browse_id.clone()) {
+                        page.collections.push(collection);
+                    }
+                }
+            }
+        }
+    }
+    page
+}
+
+fn parse_list_item(renderer: &Value) -> Option<OnlineResult> {
+    let columns = renderer.get("flexColumns")?.as_array()?;
+    let title = text_from_column(columns.first()?)?;
+    let video_id = deep_find_string(columns.first()?, "videoId")
+        .or_else(|| deep_find_string(renderer, "videoId"))?;
+    if !is_valid_id(&video_id) {
+        return None;
+    }
+    let mut runs = Vec::new();
+    if let Some(second) = columns.get(1) {
+        runs.extend(text_runs(second));
+    }
+    if let Some(fixed) = renderer.get("fixedColumns").and_then(Value::as_array) {
+        for item in fixed {
+            runs.extend(text_runs(item));
+        }
+    }
+    let metadata: Vec<String> = runs
+        .iter()
+        .map(|(text, _)| clean_run(text))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let duration = metadata
+        .iter()
+        .rev()
+        .find_map(|s| parse_clock(s))
+        .map(|secs| Duration::from_secs(secs as u64))
+        .unwrap_or_default();
+    let artists: Vec<String> = runs
+        .iter()
+        .filter_map(|(text, browse)| {
+            browse
+                .as_ref()
+                .filter(|id| id.starts_with("UC"))
+                .map(|_| clean_run(text))
+        })
+        .filter(|s| !s.is_empty() && parse_clock(s).is_none())
+        .collect();
+    let artist = if artists.is_empty() {
+        metadata
+            .first()
+            .cloned()
+            .filter(|s| parse_clock(s).is_none())
+            .unwrap_or_else(|| "Unknown artist".into())
+    } else {
+        artists.join(", ")
+    };
+    let album = metadata
+        .iter()
+        .find(|s| !s.eq_ignore_ascii_case(&artist))
+        .cloned()
+        .unwrap_or_default();
+    let thumbnail = deep_find_string(renderer, "url").unwrap_or_default();
+    Some(OnlineResult {
+        source_url: watch_url(&video_id),
+        video_id,
+        title,
+        artist,
+        album,
+        duration,
+        thumbnail,
+        browse_id: None,
+    })
+}
+
+fn parse_panel_item(renderer: &Value) -> Option<OnlineResult> {
+    let video_id = renderer.get("videoId")?.as_str()?.to_string();
+    if !is_valid_id(&video_id) {
+        return None;
+    }
+    let title = deep_find_string(renderer.get("title")?, "text")?;
+    let mut byline = Vec::new();
+    if let Some(value) = renderer.get("longBylineText") {
+        byline.extend(
+            text_runs(value)
+                .into_iter()
+                .map(|(text, _)| clean_run(&text))
+                .filter(|s| !s.is_empty()),
+        );
+    }
+    let duration = renderer
+        .get("lengthText")
+        .and_then(|v| {
+            deep_find_string(v, "text").or_else(|| {
+                v.get("simpleText")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+        .and_then(|s| parse_clock(&s))
+        .map(|secs| Duration::from_secs(secs as u64))
+        .unwrap_or_default();
+    let artist = byline
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Unknown artist".into());
+    let album = byline.get(1).cloned().unwrap_or_default();
+    let thumbnail = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+    Some(OnlineResult {
+        source_url: watch_url(&video_id),
+        video_id,
+        title,
+        artist,
+        album,
+        duration,
+        thumbnail,
+        browse_id: None,
+    })
+}
+
+fn parse_collection(renderer: &Value, kind: SearchKind) -> Option<OnlineCollection> {
+    let columns = renderer.get("flexColumns")?.as_array()?;
+    let title = text_from_column(columns.first()?)?;
+    let browse_id = deep_find_string(renderer, "browseId")?;
+    let valid = match kind {
+        SearchKind::Albums => browse_id.starts_with("MPRE"),
+        SearchKind::Playlists => browse_id.starts_with("VL"),
+        SearchKind::Artists => browse_id.starts_with("UC"),
+        SearchKind::Songs => false,
+    };
+    if !valid {
+        return None;
+    }
+    let subtitle = columns
+        .get(1)
+        .map(|c| {
+            text_runs(c)
+                .into_iter()
+                .map(|(text, _)| clean_run(&text))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
+    Some(OnlineCollection {
+        browse_id,
+        title,
+        subtitle,
+        kind,
+    })
+}
+
+fn text_from_column(column: &Value) -> Option<String> {
+    let text = column
+        .get("musicResponsiveListItemFlexColumnRenderer")?
+        .get("text")?;
+    deep_find_string(text, "text").or_else(|| {
+        text.get("simpleText")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+fn text_runs(value: &Value) -> Vec<(String, Option<String>)> {
+    let text = value
+        .get("musicResponsiveListItemFlexColumnRenderer")
+        .and_then(|v| v.get("text"))
+        .unwrap_or(value);
+    let Some(runs) = text.get("runs").and_then(Value::as_array) else {
+        return text
+            .get("simpleText")
+            .and_then(Value::as_str)
+            .map(|s| vec![(s.to_string(), None)])
+            .unwrap_or_default();
+    };
+    runs.iter()
+        .filter_map(|run| {
+            let text = run.get("text")?.as_str()?.to_string();
+            let browse = deep_find_string(run, "browseId");
+            Some((text, browse))
+        })
+        .collect()
+}
+
+fn clean_run(text: &str) -> String {
+    let mut cleaned = text.trim().to_string();
+    for prefix in [
+        "Song", "Video", "Episode", "Album", "EP", "Single", "Playlist",
+    ] {
+        if cleaned.starts_with(prefix) {
+            cleaned = cleaned[prefix.len()..].trim().to_string();
+        }
+    }
+    cleaned
+}
+
+fn collect_by_key<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k == key {
+                    out.push(v);
+                }
+                collect_by_key(v, key, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_by_key(item, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_all<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
+    let mut out = Vec::new();
+    collect_by_key(value, key, &mut out);
+    out
+}
+
+fn deep_find_string(value: &Value, key: &str) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(found) = map.get(key).and_then(Value::as_str) {
+                return Some(found.to_string());
+            }
+            for child in map.values() {
+                if let Some(found) = deep_find_string(child, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(|item| deep_find_string(item, key)),
+        _ => None,
+    }
+}
+
+fn find_continuation(value: &Value) -> Option<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if matches!(
+                        key.as_str(),
+                        "continuationCommand"
+                            | "nextContinuationData"
+                            | "nextRadioContinuationData"
+                            | "continuationEndpoint"
+                    ) {
+                        if let Some(token) = deep_find_string(child, "token") {
+                            out.push(token);
+                        }
+                    }
+                    walk(child, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut tokens = Vec::new();
+    walk(value, &mut tokens);
+    tokens.into_iter().next()
+}
+
+fn dirs_home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+}
+
+fn cache_home() -> PathBuf {
+    PathBuf::from(
+        std::env::var("XDG_CACHE_HOME")
+            .unwrap_or_else(|_| dirs_home().join(".cache").to_string_lossy().to_string()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ytdlp_jsonl_without_cookies_or_fallback_junk() {
+        let input = concat!(
+            "{\"id\":\"dQw4w9WgXcQ\",\"title\":\"Never Gonna\",\"artist\":\"Rick\",",
+            "\"duration\":211.0,\"album\":\"Album\"}\n",
+            "not json\n",
+            "ERROR: sign in to confirm you are not a bot\n"
+        );
+        let tracks = parse_ytdlp_lines(input).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].video_id, "dQw4w9WgXcQ");
+        assert_eq!(tracks[0].artist, "Rick");
+        assert_eq!(tracks[0].duration, Duration::from_secs(211));
+    }
+
+    #[test]
+    fn parses_lrc_timestamps() {
+        let lyrics = parse_lrc("[00:01.50]first\n[00:03.00]second\n[ar: someone]");
+        assert_eq!(lyrics.len(), 2);
+        assert_eq!(lyrics[0].1, "first");
+        assert_eq!(lyrics[1].0, Duration::from_millis(3000));
+    }
+
+    #[test]
+    fn ids_are_stable_and_unique_per_provider_key() {
+        assert_eq!(stable_id("youtube", "abc"), stable_id("youtube", "abc"));
+        assert_ne!(stable_id("youtube", "abc"), stable_id("youtube", "abd"));
+        assert!(is_valid_id("dQw4w9WgXcQ"));
+        assert!(!is_valid_id("nope"));
+    }
+
+    #[test]
+    fn continuation_tokens_are_found_recursively() {
+        let value = json!({"one": {"continuationCommand": {"token": "abc"}}});
+        assert_eq!(find_continuation(&value).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn imports_are_limited_to_public_youtube_hosts() {
+        assert!(is_supported_import_url(
+            "https://music.youtube.com/playlist?list=PL123"
+        ));
+        assert!(is_supported_import_url(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(is_supported_import_url("https://youtu.be/dQw4w9WgXcQ"));
+        assert!(!is_supported_import_url(
+            "https://youtube.com.evil.invalid/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(!is_supported_import_url("file:///etc/passwd"));
+        assert!(!is_supported_import_url(
+            "https://evil.invalid/?next=https://youtube.com"
+        ));
+    }
+
+    #[test]
+    fn cache_paths_are_scoped_per_video_id() {
+        let first = cache_path("dQw4w9WgXcQ");
+        let second = cache_path("aaaaaaaaaaa");
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(cache_dir().as_path()));
+        assert_eq!(
+            first.file_name().and_then(|s| s.to_str()),
+            Some("dQw4w9WgXcQ.audio")
+        );
+    }
+}

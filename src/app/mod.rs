@@ -14,6 +14,7 @@ mod browse;
 mod companion;
 mod dnd;
 mod overlays;
+pub mod online;
 mod playback;
 mod smart_playlists;
 mod tag_editor;
@@ -104,6 +105,7 @@ pub enum ViewMode {
     Albums,
     Genres,
     NowPlaying,
+    Online,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,7 @@ pub enum RightPanelTab {
     Equalizer,
     Statistics,
     Lyrics,
+    Online,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,6 +426,59 @@ pub enum Message {
     SelectPlaylistTab(PlaylistTab),
     ToggleRightPanelTab(RightPanelTab),
 
+    // Anonymous online music
+    OnlineQueryChanged(String),
+    OnlineImportChanged(String),
+    OnlineKindNext,
+    OnlineSearch,
+    OnlineSearchLoaded {
+        token: u64,
+        page: crate::online::SearchPage,
+    },
+    OnlineMore,
+    OnlineMoreLoaded {
+        token: u64,
+        page: crate::online::SearchPage,
+    },
+    OnlineFailed {
+        token: u64,
+        error: String,
+    },
+    OnlineSelect(usize),
+    OnlinePlaySelected(usize),
+    OnlinePlayNextSelected(usize),
+    OnlineQueueSelected(usize),
+    OnlineSaveSelected(usize),
+    OnlineDownloadSelected(usize),
+    OnlineRadioSelected(usize),
+    OnlineArtistSelected(usize),
+    OnlineOpenCollection(crate::online::OnlineCollection),
+    OnlineCollectionLoaded {
+        token: u64,
+        title: String,
+        tracks: Vec<crate::online::OnlineResult>,
+    },
+    OnlineImport,
+    OnlineImported {
+        token: u64,
+        tracks: Vec<crate::online::OnlineResult>,
+    },
+    OnlineHistory,
+    OnlineClear,
+    OnlinePrepareFinished {
+        token: u64,
+        intent: online::OnlinePrepareIntent,
+        result: Result<(crate::online::OnlineResult, Track, Vec<Track>), String>,
+    },
+    OnlinePrefetchFinished {
+        token: u64,
+        tracks: Vec<Track>,
+    },
+    OnlineDownloadFinished {
+        token: u64,
+        result: Result<PathBuf, String>,
+    },
+
     // Equalizer
     EqToggled(bool),
     EqBandChanged(usize, f32),
@@ -491,6 +547,12 @@ pub enum Message {
     SettingsKaleidoscopeAxesChanged(usize),
     SettingsCrossfadeChanged(f32),
     SettingsReplayGainChanged(crate::audio::ReplayGainMode),
+    SettingsYtdlpPathChanged(String),
+    SettingsOnlineFormatChanged(String),
+    SettingsOnlineSearchLimitChanged(String),
+    SettingsOnlineDownloadDirChanged(String),
+    SettingsOnlineCacheFilesChanged(String),
+    SettingsOnlinePopularFirstChanged(bool),
     PickMusicFolder,
     MusicFolderPicked(Option<std::path::PathBuf>),
     PickCoverImage,
@@ -538,6 +600,7 @@ pub enum SettingsTab {
     Display,
     Theme,
     Visualizer,
+    Online,
     Shortcuts,
 }
 
@@ -579,6 +642,12 @@ pub struct SettingsState {
     pub kaleidoscope_axes: usize,
     pub crossfade_secs: f32,
     pub replaygain: crate::audio::ReplayGainMode,
+    pub ytdlp_path: String,
+    pub online_audio_format: String,
+    pub online_search_limit: String,
+    pub online_download_dir: String,
+    pub online_cache_files: String,
+    pub online_popular_first: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -760,6 +829,21 @@ pub struct AppState {
     pub selected_playlist: Option<String>,
     pub show_tag_editor: Option<TagEditorState>,
     pub show_settings: Option<SettingsState>,
+
+    // Anonymous online music
+    pub online_query: String,
+    pub online_import_query: String,
+    pub online_kind: crate::online::SearchKind,
+    pub online_mode: online::OnlineMode,
+    pub online_results: Vec<crate::online::OnlineResult>,
+    pub online_collections: Vec<crate::online::OnlineCollection>,
+    pub online_history: Vec<crate::online::OnlineResult>,
+    pub online_selected: Option<usize>,
+    pub online_continuation: Option<String>,
+    pub online_active_collection: Option<String>,
+    pub online_status: String,
+    pub online_busy: bool,
+    pub online_token: u64,
 
     // Omatunes enhancements
     pub dragging_queue_index: Option<usize>,
@@ -1081,6 +1165,19 @@ impl AppState {
             selected_playlist: None,
             show_tag_editor: None,
             show_settings: None,
+            online_query: String::new(),
+            online_import_query: String::new(),
+            online_kind: crate::online::SearchKind::Songs,
+            online_mode: online::OnlineMode::Search,
+            online_results: Vec::new(),
+            online_collections: Vec::new(),
+            online_history: Vec::new(),
+            online_selected: None,
+            online_continuation: None,
+            online_active_collection: None,
+            online_status: "Search YouTube Music without signing in.".into(),
+            online_busy: false,
+            online_token: 0,
             dragging_queue_index: None,
             dragging_playlist_sidebar: None,
             dragging_track_index: None,
@@ -1215,6 +1312,8 @@ impl AppState {
             drag_hovered: None,
             pending_drops: Vec::new(),
         };
+
+        state.load_online_history();
 
         if let Some(cached_tracks) = crate::library::load_cache() {
             if !cached_tracks.is_empty() {
@@ -4370,6 +4469,15 @@ impl AppState {
                             }
                         }
                         ViewMode::NowPlaying => {}
+                        ViewMode::Online => {
+                            if !self.online_results.is_empty() {
+                                let next = self
+                                    .online_selected
+                                    .map(|i| if i == 0 { self.online_results.len() - 1 } else { i - 1 })
+                                    .unwrap_or(0);
+                                self.online_selected = Some(next);
+                            }
+                        }
                     }
                 }
                 Task::none()
@@ -4463,6 +4571,15 @@ impl AppState {
                             }
                         }
                         ViewMode::NowPlaying => {}
+                        ViewMode::Online => {
+                            if !self.online_results.is_empty() {
+                                let next = self
+                                    .online_selected
+                                    .map(|i| (i + 1) % self.online_results.len())
+                                    .unwrap_or(0);
+                                self.online_selected = Some(next);
+                            }
+                        }
                     }
                 }
                 Task::none()
@@ -4696,6 +4813,12 @@ impl AppState {
                     kaleidoscope_axes: cfg.kaleidoscope_axes,
                     crossfade_secs: cfg.crossfade_secs,
                     replaygain: cfg.replaygain,
+                    ytdlp_path: cfg.ytdlp_path.clone(),
+                    online_audio_format: cfg.online_audio_format.clone(),
+                    online_search_limit: cfg.online_search_limit.to_string(),
+                    online_download_dir: cfg.online_download_dir.clone(),
+                    online_cache_files: cfg.online_cache_files.to_string(),
+                    online_popular_first: cfg.online_popular_first,
                 });
                 self.show_shortcuts = false;
                 Task::none()
@@ -4851,6 +4974,13 @@ impl AppState {
                                         }
                                     }
                                     ViewMode::NowPlaying => {}
+                                    ViewMode::Online => {
+                                        if self.online_selected.is_none()
+                                            && !self.online_results.is_empty()
+                                        {
+                                            self.online_selected = Some(0);
+                                        }
+                                    }
                                 }
                                 return Task::none();
                             } else if self.active_focus == Some(ActiveFocus::SidebarList) {
@@ -5418,6 +5548,290 @@ impl AppState {
                 Task::none()
             }
 
+            Message::OnlineQueryChanged(value) => {
+                self.online_query = value;
+                Task::none()
+            }
+            Message::OnlineImportChanged(value) => {
+                self.online_import_query = value;
+                Task::none()
+            }
+            Message::OnlineKindNext => {
+                self.online_kind = self.online_kind.next();
+                self.online_results.clear();
+                self.online_collections.clear();
+                self.online_selected = None;
+                self.online_continuation = None;
+                self.online_mode = online::OnlineMode::Search;
+                self.online_active_collection = None;
+                self.online_status = format!("Searching {}.", self.online_kind.label());
+                Task::none()
+            }
+            Message::OnlineSearch => self.online_search(),
+            Message::OnlineSearchLoaded { token, page } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                self.online_mode = online::OnlineMode::Search;
+                self.online_active_collection = None;
+                self.online_results = page.tracks;
+                self.online_collections = page.collections;
+                self.online_continuation = page.continuation;
+                self.online_selected = if self.online_results.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.online_status = if self.online_results.is_empty()
+                    && self.online_collections.is_empty()
+                {
+                    "No results. Try another query or search mode.".into()
+                } else {
+                    format!(
+                        "{} · {} result(s)",
+                        self.online_kind.label(),
+                        self.online_results.len().max(self.online_collections.len())
+                    )
+                };
+                Task::none()
+            }
+            Message::OnlineMore => self.online_more(),
+            Message::OnlineMoreLoaded { token, page } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                let mut known: HashSet<String> = self
+                    .online_results
+                    .iter()
+                    .map(|r| r.video_id.clone())
+                    .collect();
+                for track in page.tracks {
+                    if known.insert(track.video_id.clone()) {
+                        self.online_results.push(track);
+                    }
+                }
+                self.online_continuation = page.continuation;
+                self.online_status = format!("{} result(s)", self.online_results.len());
+                Task::none()
+            }
+            Message::OnlineFailed { token, error } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                self.online_status = error.clone();
+                self.push_toast("Online music failed", error.as_str(), ToastKind::Info);
+                Task::none()
+            }
+            Message::OnlineSelect(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| Some(index)).unwrap_or(None);
+                Task::none()
+            }
+            Message::OnlinePlaySelected(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| index);
+                self.online_prepare(online::OnlinePrepareIntent::Play, index)
+            }
+            Message::OnlinePlayNextSelected(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| index);
+                self.online_prepare(online::OnlinePrepareIntent::PlayNext, index)
+            }
+            Message::OnlineQueueSelected(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| index);
+                self.online_prepare(online::OnlinePrepareIntent::Queue, index)
+            }
+            Message::OnlineSaveSelected(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| index);
+                self.online_prepare(online::OnlinePrepareIntent::Save, index)
+            }
+            Message::OnlineDownloadSelected(index) => {
+                self.online_selected = self.online_results.get(index).map(|_| index);
+                self.online_download(index)
+            }
+            Message::OnlineRadioSelected(index) => {
+                if let Some(result) = self.online_results.get(index).cloned() {
+                    self.online_selected = Some(index);
+                    self.online_radio(result.video_id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::OnlineArtistSelected(index) => {
+                if let Some(result) = self.online_results.get(index).cloned() {
+                    self.online_selected = Some(index);
+                    self.online_artist(result.artist.clone())
+                } else {
+                    Task::none()
+                }
+            }
+            Message::OnlineOpenCollection(collection) => {
+                self.online_open_collection(collection.browse_id, collection.title)
+            }
+            Message::OnlineCollectionLoaded {
+                token,
+                title,
+                tracks,
+            } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                self.online_mode = online::OnlineMode::Collection;
+                self.online_active_collection = Some(title.clone());
+                self.online_results = tracks;
+                self.online_collections.clear();
+                self.online_continuation = None;
+                self.online_selected = if self.online_results.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.online_status = format!("{title} · {} track(s)", self.online_results.len());
+                Task::none()
+            }
+            Message::OnlineImport => self.online_import(),
+            Message::OnlineImported { token, tracks } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                self.online_mode = online::OnlineMode::Collection;
+                self.online_active_collection = Some("Imported".into());
+                self.online_results = tracks;
+                self.online_selected = if self.online_results.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.online_status = format!("Imported {} track(s)", self.online_results.len());
+                Task::none()
+            }
+            Message::OnlineHistory => {
+                self.online_mode = online::OnlineMode::History;
+                self.online_results = self.online_history.clone();
+                self.online_collections.clear();
+                self.online_selected = if self.online_results.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.online_active_collection = Some("History".into());
+                self.online_status = format!("{} online track(s) in history", self.online_results.len());
+                Task::none()
+            }
+            Message::OnlineClear => {
+                self.online_query.clear();
+                self.online_import_query.clear();
+                self.online_results.clear();
+                self.online_collections.clear();
+                self.online_continuation = None;
+                self.online_selected = None;
+                self.online_active_collection = None;
+                self.online_mode = online::OnlineMode::Search;
+                self.online_status = "Ready.".into();
+                Task::none()
+            }
+            Message::OnlinePrepareFinished {
+                token,
+                intent,
+                result,
+            } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                let (source, first, tracks) = match result {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        self.online_status = error.clone();
+                        self.push_toast(
+                            "Could not prepare online audio",
+                            error.as_str(),
+                            ToastKind::Info,
+                        );
+                        return Task::none();
+                    }
+                };
+                match intent {
+                    online::OnlinePrepareIntent::Play => {
+                        self.queue = tracks;
+                        self.set_playing_context_from_current_view();
+                        self.online_status = format!("Playing {}", first.title);
+                        self.record_online_history(&source);
+                        let play = self.play_track_internal(first);
+                        let prefetch = self.online_prefetch();
+                        return Task::batch([play, prefetch]);
+                    }
+                    online::OnlinePrepareIntent::PlayNext => {
+                        let at = self
+                            .current_track
+                            .as_ref()
+                            .and_then(|ct| self.queue.iter().position(|t| t.id == ct.id))
+                            .map(|idx| idx + 1)
+                            .unwrap_or(0);
+                        for track in tracks.into_iter().rev() {
+                            self.queue.insert(at.min(self.queue.len()), track);
+                        }
+                        self.persist_online_queue();
+                        self.push_toast("Playing next", first.title.as_str(), ToastKind::Info);
+                    }
+                    online::OnlinePrepareIntent::Queue => {
+                        self.queue.extend(tracks);
+                        self.persist_online_queue();
+                        self.push_toast("Added to queue", first.title.as_str(), ToastKind::Info);
+                    }
+                    online::OnlinePrepareIntent::Save => {
+                        crate::db::create_playlist("Online".into());
+                        for track in &tracks {
+                            crate::db::add_to_playlist("Online".into(), track.path.clone());
+                        }
+                        self.push_toast("Saved to Online", first.title.as_str(), ToastKind::Info);
+                    }
+                }
+                self.record_online_history(&source);
+                Task::none()
+            }
+            Message::OnlinePrefetchFinished { token, tracks } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                let mut added = false;
+                for track in tracks {
+                    if let Some(queued) = self.queue.iter_mut().find(|t| t.id == track.id) {
+                        if queued.cover_data.is_none() {
+                            queued.cover_data = track.cover_data.clone();
+                        }
+                    } else {
+                        self.queue.push(track);
+                        added = true;
+                    }
+                }
+                if added {
+                    self.persist_online_queue();
+                    self.preload_next();
+                }
+                Task::none()
+            }
+            Message::OnlineDownloadFinished { token, result } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_busy = false;
+                match result {
+                    Ok(path) => {
+                        self.online_status = format!("Saved to {}", path.display());
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        self.push_toast("Download complete", name.as_str(), ToastKind::Info);
+                    }
+                    Err(error) => {
+                        self.online_status = error.clone();
+                        self.push_toast("Download failed", error.as_str(), ToastKind::Info);
+                    }
+                }
+                Task::none()
+            }
+
             Message::EqToggled(enabled) => {
                 self.equalizer.enabled = enabled;
                 self.commit_equalizer();
@@ -5791,6 +6205,12 @@ impl AppState {
                     kaleidoscope_axes: cfg.kaleidoscope_axes,
                     crossfade_secs: cfg.crossfade_secs,
                     replaygain: cfg.replaygain,
+                    ytdlp_path: cfg.ytdlp_path.clone(),
+                    online_audio_format: cfg.online_audio_format.clone(),
+                    online_search_limit: cfg.online_search_limit.to_string(),
+                    online_download_dir: cfg.online_download_dir.clone(),
+                    online_cache_files: cfg.online_cache_files.to_string(),
+                    online_popular_first: cfg.online_popular_first,
                 });
                 Task::none()
             }
@@ -5899,6 +6319,31 @@ impl AppState {
                     cfg.kaleidoscope_axes = state.kaleidoscope_axes;
                     cfg.crossfade_secs = state.crossfade_secs;
                     cfg.replaygain = state.replaygain;
+                    cfg.ytdlp_path = state.ytdlp_path.trim().to_string();
+                    if cfg.ytdlp_path.is_empty() {
+                        cfg.ytdlp_path = "yt-dlp".into();
+                    }
+                    cfg.online_audio_format = state.online_audio_format.trim().to_string();
+                    if cfg.online_audio_format.is_empty() {
+                        cfg.online_audio_format = "bestaudio/best".into();
+                    }
+                    cfg.online_search_limit = state
+                        .online_search_limit
+                        .trim()
+                        .parse()
+                        .unwrap_or(25)
+                        .clamp(1, 50);
+                    cfg.online_download_dir = state.online_download_dir.trim().to_string();
+                    if cfg.online_download_dir.is_empty() {
+                        cfg.online_download_dir = "~/Music/Online".into();
+                    }
+                    cfg.online_cache_files = state
+                        .online_cache_files
+                        .trim()
+                        .parse()
+                        .unwrap_or(40)
+                        .clamp(5, 500);
+                    cfg.online_popular_first = state.online_popular_first;
 
                     self.visualizer_sensitivity = state.visualizer_sensitivity;
                     self.ghost_trail_length = state.ghost_trail_length;
@@ -6351,6 +6796,43 @@ impl AppState {
                 }
                 self.replaygain = mode;
                 self.audio.send(AudioCommand::SetReplayGain(mode));
+                Task::none()
+            }
+
+            Message::SettingsYtdlpPathChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.ytdlp_path = value;
+                }
+                Task::none()
+            }
+            Message::SettingsOnlineFormatChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.online_audio_format = value;
+                }
+                Task::none()
+            }
+            Message::SettingsOnlineSearchLimitChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.online_search_limit = value;
+                }
+                Task::none()
+            }
+            Message::SettingsOnlineDownloadDirChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.online_download_dir = value;
+                }
+                Task::none()
+            }
+            Message::SettingsOnlineCacheFilesChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.online_cache_files = value;
+                }
+                Task::none()
+            }
+            Message::SettingsOnlinePopularFirstChanged(value) => {
+                if let Some(ref mut state) = self.show_settings {
+                    state.online_popular_first = value;
+                }
                 Task::none()
             }
 
