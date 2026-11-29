@@ -92,10 +92,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
     let total_width = state.sidebar_width.round() - 16.0;
     let available_width = total_width - 12.0;
-    let tab_width_1 = (available_width / 4.0).floor();
-    let tab_width_2 = (available_width / 4.0).floor();
-    let tab_width_3 = (available_width / 4.0).floor();
-    let tab_width_4 = available_width - tab_width_1 - tab_width_2 - tab_width_3;
+    let tab_width_1 = (available_width / 3.0).floor();
+    let tab_width_2 = (available_width / 3.0).floor();
+    let tab_width_3 = available_width - tab_width_1 - tab_width_2;
 
     let tab_btn = |mode: ViewMode, icon: &'static str, label: &'static str, width: f32| {
         let is_active = state.view_mode == mode && state.selected_playlist.is_none();
@@ -182,16 +181,75 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
             "Genres",
             tab_width_3
         ),
-        tab_btn(
-            ViewMode::Online,
-            crate::ui::icons::ICON_GLOBE,
-            "Online",
-            tab_width_4
-        ),
     ]
     .spacing(6.0)
     .align_y(Alignment::Center)
     .width(Length::Fill);
+
+    // Online gets its own full-width stand below the library filters instead
+    // of squeezing a fourth icon into the row.
+    let online_active = state.view_mode == ViewMode::Online && state.selected_playlist.is_none();
+    let online_tab = button(
+        row![
+            text(crate::ui::icons::ICON_GLOBE)
+                .font(crate::ui::icons::NERD_FONT_MONO)
+                .size(16)
+                .color(if online_active {
+                    theme::accent()
+                } else {
+                    theme::subtext()
+                }),
+            Space::with_width(8),
+            text("Online")
+                .font(crate::ui::icons::UI_FONT_BOLD)
+                .size(12)
+                .color(if online_active {
+                    theme::accent()
+                } else {
+                    theme::text()
+                }),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectViewMode(ViewMode::Online))
+    .width(available_width)
+    .height(30.0)
+    .style(move |theme, status| {
+        let is_hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        iced::widget::button::Style {
+            background: Some(iced::Background::Color(if is_hovered {
+                theme::lerp_color(theme::mantle(), theme::surface0(), 0.65)
+            } else {
+                theme::lerp_color(theme::mantle(), theme::surface0(), 0.30)
+            })),
+            border: iced::Border {
+                color: if online_active {
+                    theme::accent()
+                } else {
+                    theme::surface0()
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            text_color: if online_active {
+                theme::accent()
+            } else {
+                theme::subtext()
+            },
+            shadow: iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+                offset: [0.0, 2.0].into(),
+                blur_radius: 6.0,
+            },
+        }
+    });
+
+    let filter_group = column![filter_tabs, online_tab]
+        .spacing(6.0)
+        .width(Length::Fill);
 
     let sidebar_search_placeholder = match state.view_mode {
         ViewMode::Artists | ViewMode::NowPlaying => "Search Artists...",
@@ -1172,7 +1230,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
 
     container(
         column![
-            filter_tabs,
+            filter_group,
             Space::with_height(4),
             permanent_sidebar_search_bar,
             Space::with_height(4),
@@ -1331,6 +1389,8 @@ pub fn get_responsive_columns(state: &AppState) -> Vec<crate::db::TableColumn> {
 
 fn track_list_view(state: &AppState) -> Element<'_, Message> {
     let is_recently_played = state.selected_playlist.as_deref() == Some("Recently Played");
+    let online_active =
+        state.view_mode == crate::app::ViewMode::Online && state.selected_playlist.is_none();
     let group_by = if is_recently_played {
         crate::db::GroupBy::None
     } else {
@@ -2216,6 +2276,80 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
             }),
     );
 
+    // Online floating button, immediately beside Settings on the lower right.
+    let online_float_btn = button(
+        container(
+            text(crate::ui::icons::ICON_GLOBE)
+                .font(crate::ui::icons::NERD_FONT_MONO)
+                .size(22),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .on_press(Message::SelectViewMode(ViewMode::Online))
+    .width(36.0)
+    .height(36.0)
+    .style(
+        move |theme: &iced::Theme, status: iced::widget::button::Status| {
+            let is_hovered = status == iced::widget::button::Status::Hovered
+                || status == iced::widget::button::Status::Pressed;
+            iced::widget::button::Style {
+                background: Some(iced::Background::Color(if is_hovered || online_active {
+                    theme::with_alpha(theme::accent(), if is_hovered { 0.18 } else { 0.10 })
+                } else {
+                    iced::Color::TRANSPARENT
+                })),
+                border: iced::Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                text_color: if is_hovered || online_active {
+                    theme::accent()
+                } else {
+                    theme::subtext()
+                },
+                ..Default::default()
+            }
+        },
+    );
+
+    let online_float_tip = tooltip(
+        online_float_btn,
+        "Online",
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(4.0)
+    .style(|theme: &iced::Theme| iced::widget::container::Style {
+        background: Some(iced::Background::Color(theme::surface0())),
+        border: iced::Border {
+            color: theme::overlay0(),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let floating_online_control = mouse_area(container(online_float_tip).padding(4).style(
+        move |_: &iced::Theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::mantle())),
+            border: iced::Border {
+                color: if online_active {
+                    theme::accent()
+                } else {
+                    theme::surface0()
+                },
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+                offset: [0.0, 2.0].into(),
+                blur_radius: 6.0,
+            },
+            ..Default::default()
+        },
+    ));
+
     // Achievements/Stats floating button
     let stats_btn = button(
         container(
@@ -2317,11 +2451,22 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
             .align_y(iced::alignment::Vertical::Bottom)
             .padding(iced::Padding {
                 top: 0.0,
-                right: 116.0,
+                right: 168.0,
                 bottom: 12.0,
                 left: 0.0
             }),
         container(floating_stats_control)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 116.0,
+                bottom: 12.0,
+                left: 0.0
+            }),
+        container(floating_online_control)
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Right)

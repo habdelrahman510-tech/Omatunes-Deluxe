@@ -589,6 +589,10 @@ pub enum Message {
     HoverPlayerResizer(bool),
     ToggleQueuePopover,
     CloseQueuePopover,
+    ToggleLyricsExpanded,
+    LyricsPopupDragStart,
+    LyricsPopupDragEnd,
+    LyricsPopupResize(iced::Point),
     FlushBuffers,
     CoverLoaded(i64, Option<Vec<u8>>),
 }
@@ -920,6 +924,11 @@ pub struct AppState {
     pub is_hovering_sidebar_search: bool,
     pub cursor_position: iced::Point,
     pub lyrics_scroll_id: scrollable::Id,
+    pub lyrics_expanded: bool,
+    pub lyrics_expanded_scroll_id: scrollable::Id,
+    pub lyrics_popup_width: f32,
+    pub lyrics_popup_height: f32,
+    pub dragging_lyrics_popup: bool,
     pub last_active_lyric_idx: Option<usize>,
     pub lyric_transition_from: Option<usize>,
     pub lyric_transition_track: Option<std::path::PathBuf>,
@@ -1227,7 +1236,7 @@ impl AppState {
             hidden_artists_albums: crate::db::get(|db| db.hidden_artists_albums.clone()),
             playlist_tab: PlaylistTab::Playlists,
             right_panel_tab: db_right_panel_tab.and_then(|t| {
-                if t == RightPanelTab::Statistics {
+                if matches!(t, RightPanelTab::Statistics | RightPanelTab::Online) {
                     None
                 } else {
                     Some(t)
@@ -1257,6 +1266,11 @@ impl AppState {
             is_hovering_sidebar_search: false,
             cursor_position: iced::Point::ORIGIN,
             lyrics_scroll_id: scrollable::Id::unique(),
+            lyrics_expanded: false,
+            lyrics_expanded_scroll_id: scrollable::Id::unique(),
+            lyrics_popup_width: 960.0,
+            lyrics_popup_height: 640.0,
+            dragging_lyrics_popup: false,
             last_active_lyric_idx: None,
             lyric_transition_from: None,
             lyric_transition_track: None,
@@ -2373,6 +2387,15 @@ impl AppState {
                                                 y: target_fraction,
                                             },
                                         ));
+                                        if self.lyrics_expanded {
+                                            tasks.push(scrollable::snap_to(
+                                                self.lyrics_expanded_scroll_id.clone(),
+                                                scrollable::RelativeOffset {
+                                                    x: 0.0,
+                                                    y: target_fraction,
+                                                },
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -2401,7 +2424,7 @@ impl AppState {
 
             Message::AnimateLyrics => {
                 let now = std::time::Instant::now();
-                let mut task = Task::none();
+                let mut tasks = Vec::new();
 
                 if let Some(started) = self.lyric_transition_started {
                     let raw = now.duration_since(started).as_secs_f32()
@@ -2421,19 +2444,27 @@ impl AppState {
                     let eased = 1.0 - (1.0 - raw.min(1.0)).powi(3);
                     self.lyrics_scroll_fraction = self.lyrics_scroll_from
                         + (self.lyrics_scroll_target - self.lyrics_scroll_from) * eased;
-                    task = scrollable::snap_to(
-                        self.lyrics_scroll_id.clone(),
-                        scrollable::RelativeOffset {
-                            x: 0.0,
-                            y: self.lyrics_scroll_fraction,
-                        },
-                    );
+                    let offset = scrollable::RelativeOffset {
+                        x: 0.0,
+                        y: self.lyrics_scroll_fraction,
+                    };
+                    tasks.push(scrollable::snap_to(self.lyrics_scroll_id.clone(), offset));
+                    if self.lyrics_expanded {
+                        tasks.push(scrollable::snap_to(
+                            self.lyrics_expanded_scroll_id.clone(),
+                            offset,
+                        ));
+                    }
                     if raw >= 1.0 {
                         self.lyrics_scroll_started = None;
                     }
                 }
 
-                task
+                if tasks.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(tasks)
+                }
             }
 
             Message::PollSpectrum => {
@@ -4329,6 +4360,11 @@ impl AppState {
                 } else {
                     self.right_panel_width = self.right_panel_width.clamp(450.0, max_drawer_width);
                 }
+                let max_lyrics_width = (w - 80.0).max(420.0);
+                let max_lyrics_height = (h - 80.0).max(320.0);
+                self.lyrics_popup_width = self.lyrics_popup_width.clamp(420.0, max_lyrics_width);
+                self.lyrics_popup_height =
+                    self.lyrics_popup_height.clamp(320.0, max_lyrics_height);
                 Task::none()
             }
 
@@ -5099,7 +5135,9 @@ impl AppState {
                 // nothing at all. Listening at window level means one press
                 // always closes whatever is open, and the keyboard is released
                 // instead of staying stuck inside an invisible field.
-                let close = if self.show_period_breakdown.is_some() {
+                let close = if self.lyrics_expanded {
+                    Task::done(Message::ToggleLyricsExpanded)
+                } else if self.show_period_breakdown.is_some() {
                     Task::done(Message::ClosePeriodBreakdown)
                 } else if self.show_shortcuts {
                     Task::done(Message::CloseShortcuts)
@@ -5545,6 +5583,44 @@ impl AppState {
                 }
                 self.reset_lyrics_animation();
                 crate::db::write(|db| db.right_panel_tab = self.right_panel_tab);
+                Task::none()
+            }
+
+            Message::ToggleLyricsExpanded => {
+                if self.lyrics_expanded {
+                    self.lyrics_expanded = false;
+                    self.dragging_lyrics_popup = false;
+                } else {
+                    self.right_panel_tab = Some(RightPanelTab::Lyrics);
+                    self.lyrics_expanded = true;
+                    self.lyrics_popup_width = (self.window_width - 80.0).max(640.0);
+                    self.lyrics_popup_height = (self.window_height - 80.0).max(480.0);
+                }
+                self.reset_lyrics_animation();
+                Task::none()
+            }
+
+            Message::LyricsPopupDragStart => {
+                self.dragging_lyrics_popup = true;
+                Task::none()
+            }
+
+            Message::LyricsPopupDragEnd => {
+                self.dragging_lyrics_popup = false;
+                Task::none()
+            }
+
+            Message::LyricsPopupResize(position) => {
+                if self.dragging_lyrics_popup {
+                    let center_x = self.window_width / 2.0;
+                    let center_y = self.window_height / 2.0;
+                    let max_width = (self.window_width - 80.0).max(420.0);
+                    let max_height = (self.window_height - 80.0).max(320.0);
+                    self.lyrics_popup_width =
+                        ((position.x - center_x) * 2.0).clamp(420.0, max_width);
+                    self.lyrics_popup_height =
+                        ((position.y - center_y) * 2.0).clamp(320.0, max_height);
+                }
                 Task::none()
             }
 
@@ -7482,6 +7558,11 @@ impl AppState {
             view_stack = view_stack.push(self.shortcuts_modal_view());
         }
 
+        if self.lyrics_expanded {
+            view_stack =
+                view_stack.push(crate::ui::views::player::lyrics_expanded_view(self));
+        }
+
         // Period breakdown popup overlay
         if let Some(ref breakdown) = self.show_period_breakdown {
             if let Some(ref song_view) = self.breakdown_song_view {
@@ -7502,6 +7583,7 @@ impl AppState {
             && self.playlist_dialog.is_none()
             && self.show_settings.is_none()
             && !self.show_shortcuts
+            && !self.lyrics_expanded
         {
             view_stack = view_stack.push(self.queue_popover_view());
         }
@@ -8505,6 +8587,22 @@ impl AppState {
                 }
             }));
         }
+
+        if self.dragging_lyrics_popup {
+            subs.push(iced::event::listen_with(|event, _, _| {
+                use iced::mouse;
+                match event {
+                    iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                        Some(Message::LyricsPopupResize(position))
+                    }
+                    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                        Some(Message::LyricsPopupDragEnd)
+                    }
+                    _ => None,
+                }
+            }));
+        }
+
         if self.dragging_queue_index.is_some() {
             subs.push(iced::event::listen_with(|event, _, _| {
                 use iced::mouse;

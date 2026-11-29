@@ -97,6 +97,7 @@ The same drawer also shows lyrics, synced or plain:
 - **Plain lyrics** (no timestamps) just show up as scrollable text.
 - **Click any synced line** to jump playback straight to that moment.
 - Scroll around freely to read ahead — the view eases back to center on the active line the next time the song reaches a new timestamp.
+- The **expand** button in the Lyrics tab opens a large rounded popup. Drag the grip in its bottom-right corner to resize it; **Escape** or the close button puts the lyrics back in the side panel.
 
 ---
 
@@ -222,7 +223,7 @@ Two shortcuts in the tag editor save you a trip to the browser's address bar:
 
 ## Anonymous Online Music
 
-Omatunes has a dedicated **Online** tab in both the main navigation and the right panel. It uses YouTube Music's public web search/browse endpoints and `yt-dlp` to find and cache audio; it never asks for an account, imports browser cookies, stores credentials, or touches private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
+Omatunes has a dedicated **Online** tab on a full-width stand under the left navigation, plus a second shortcut at the lower right beside Settings. It uses YouTube Music's public web search/browse endpoints and `yt-dlp` to find and cache audio; it never asks for an account, imports browser cookies, stores credentials, or touches private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
 
 ### Searching and browsing
 
@@ -234,7 +235,7 @@ Omatunes has a dedicated **Online** tab in both the main navigation and the righ
 
 ### Playing, queueing, saving and downloading
 
-Select a result, then use **Play**, **Queue**, **Next**, **Save**, or **↓ Download**. Omatunes' local audio engine only plays files, so online audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Online` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork comes from the public thumbnail; synced lyrics are looked up from LRCLIB when available.
+Select a result, then use **Play**, **Queue**, **Next**, **Save**, or **↓ Download**. Omatunes' local audio engine only plays files, so online audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Online` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork uses the largest thumbnail YouTube Music advertises, with high-resolution YouTube variants tried before the small fallback; synced lyrics are looked up from LRCLIB when available.
 
 History is stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. The streaming cache is capped by **Settings → Online → Streaming cache files**; it keeps the newest files and prunes the rest after a successful cache download.
 

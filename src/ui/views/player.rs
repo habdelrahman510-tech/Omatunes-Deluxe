@@ -388,11 +388,6 @@ pub fn tab_strip(state: &AppState) -> Element<'_, Message> {
                 crate::ui::icons::ICON_LYRICS,
                 "Lyrics"
             ),
-            tab_btn(
-                crate::app::RightPanelTab::Online,
-                crate::ui::icons::ICON_GLOBE,
-                "Online"
-            ),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -679,159 +674,70 @@ pub fn right_panel(state: &AppState) -> Option<Element<'_, Message>> {
             .height(Length::Fill)
             .into(),
         crate::app::RightPanelTab::Equalizer => crate::ui::views::eq::view(state),
-        crate::app::RightPanelTab::Online => crate::ui::views::online::view(state, true),
+        // Legacy persisted value from the old panel tab. It is hidden in the UI
+        // and cleared on startup; keep the match total without rendering it.
+        crate::app::RightPanelTab::Online => container(Space::new(Length::Fill, Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
 
         crate::app::RightPanelTab::Lyrics => {
-            let display_track =
-                if !matches!(state.playback_state, crate::audio::PlaybackState::Stopped) {
-                    state.current_track.as_ref()
-                } else {
-                    state.selected_track.as_ref()
-                };
+            let lyrics = lyrics_view(
+                state,
+                (state.right_panel_width - 40.0).max(100.0),
+                state.lyrics_scroll_id.clone(),
+                17.0,
+            );
 
-            if let Some(track) = display_track {
-                if track.lyrics.trim().is_empty() {
-                    container(
-                        text("No lyrics available.")
-                            .color(theme::overlay0())
-                            .size(14)
-                            .align_y(iced::alignment::Vertical::Center)
-                            .align_x(iced::alignment::Horizontal::Center),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into()
-                } else {
-                    let lrc_lines = parse_lrc(&track.lyrics);
-                    if !lrc_lines.is_empty() {
-                        // Apply half-second delay: use position minus offset
-                        let adjusted_pos = state.position.saturating_sub(LYRICS_OFFSET);
-
-                        let active_idx = lrc_lines
-                            .iter()
-                            .position(|l| l.time > adjusted_pos)
-                            .map(|idx| if idx > 0 { idx - 1 } else { 0 })
-                            .unwrap_or_else(|| lrc_lines.len() - 1);
-
-                        // Show ALL lines in a scrollable container; highlight the active one
-                        let mut lines_col = column![]
-                            .spacing(6)
-                            .align_x(Alignment::Center)
-                            .width(Length::Fill);
-                        lines_col = lines_col.push(iced::widget::Space::with_height(108.0));
-
-                        let available_width = (state.right_panel_width - 40.0).max(100.0);
-
-                        for i in 0..lrc_lines.len() {
-                            let line = &lrc_lines[i];
-                            let emphasis = lyric_emphasis(state, i, active_idx, &track.path);
-                            let line_time = line.time;
-
-                            let font_size = 17.0;
-                            // Keep weight and metrics fixed too. Switching to a
-                            // bold face mid-handoff changed the rendered width
-                            // of the same wrap and made rows jump.
-                            let line_font = crate::ui::icons::UI_FONT;
-                            let line_color =
-                                theme::lerp_color(theme::overlay0(), theme::accent(), emphasis);
-                            // Wrap at a fixed size. Animating the font used to
-                            // change max_chars mid-handoff, reflowing a three-row
-                            // lyric into two rows while it was still moving.
-                            let char_width = 0.60 * font_size;
-                            let max_chars =
-                                ((available_width / char_width).floor() as usize).max(10);
-                            let sub_lines = wrap_text(&line.text, max_chars);
-
-                            let mut text_col = column![]
-                                .spacing(2)
-                                .align_x(Alignment::Center)
-                                .width(Length::Fill);
-                            for sub_line in sub_lines {
-                                let txt = text(sub_line)
-                                    .size(font_size)
-                                    .font(line_font)
-                                    .width(Length::Fill)
-                                    .align_x(iced::alignment::Horizontal::Center);
-                                text_col = text_col.push(txt);
-                            }
-
-                            let container_element = container(text_col)
-                                .width(Length::Fill)
-                                .align_x(iced::alignment::Horizontal::Center);
-
-                            // Each line is clickable to seek to that timestamp
-                            let line_btn = button(container_element)
-                                 .on_press(Message::SeekToLyric(line_time))
-                                 .width(Length::Fill)
-                                 .padding([4, 8])
-                                 .style(move |_theme: &iced::Theme, status: iced::widget::button::Status| {
-                                     let is_hovered = status == iced::widget::button::Status::Hovered || status == iced::widget::button::Status::Pressed;
-                                     iced::widget::button::Style {
-                                         background: if is_hovered {
-                                             Some(iced::Background::Color(theme::with_alpha(theme::accent(), 0.1)))
-                                         } else {
-                                             None
-                                         },
-                                         text_color: if is_hovered {
-                                             theme::text()
-                                         } else {
-                                             line_color
-                                         },
-                                         border: iced::Border::default(),
-                                         shadow: if is_hovered {
-                                             iced::Shadow::default()
-                                         } else {
-                                             iced::Shadow {
-                                                 color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.55 * emphasis),
-                                                 offset: [0.0, 1.0 + 3.0 * emphasis].into(),
-                                                 blur_radius: 3.0 + 9.0 * emphasis,
-                                             }
-                                         },
-                                     }
-                                 });
-
-                            lines_col = lines_col.push(line_btn);
-                        }
-                        lines_col = lines_col.push(iced::widget::Space::with_height(108.0));
-
-                        scrollable(
-                            container(lines_col)
-                                .width(Length::Fill)
-                                .padding([16, 12])
-                                .center_x(Length::Fill),
-                        )
-                        .id(state.lyrics_scroll_id.clone())
-                        .height(Length::Fill)
-                        .into()
+            let expand_btn = button(
+                text("\u{f065}")
+                    .font(crate::ui::icons::NERD_FONT_MONO)
+                    .size(14),
+            )
+            .on_press(Message::ToggleLyricsExpanded)
+            .padding([4, 8])
+            .style(|_theme, status| {
+                let hovered = matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                );
+                iced::widget::button::Style {
+                    background: Some(iced::Background::Color(if hovered {
+                        theme::surface0()
                     } else {
-                        // Unsynchronized lyrics: plain scrollable text. Guard
-                        // every line (not just the first) so RTL lines lay out
-                        // left-to-right and share the block's left margin with
-                        // the LTR lines; long lines wrap at the panel width.
-                        scrollable(
-                            container(
-                                text(guard_lines(&track.lyrics))
-                                    .color(theme::text())
-                                    .size(17),
-                            )
-                            .width(Length::Fill)
-                            .padding(12)
-                            .center_x(Length::Fill),
-                        )
-                        .height(Length::Fill)
-                        .into()
-                    }
+                        iced::Color::TRANSPARENT
+                    })),
+                    text_color: if hovered {
+                        theme::accent()
+                    } else {
+                        theme::subtext()
+                    },
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 }
-            } else {
-                container(text("No track selected").color(theme::overlay0()).size(16))
+            });
+
+            let expand_tip = tooltip(
+                expand_btn,
+                text("Expand lyrics").size(12),
+                tooltip::Position::Left,
+            );
+
+            stack![
+                lyrics,
+                container(expand_tip)
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into()
-            }
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .padding([40, 8]),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         }
     };
 
@@ -916,6 +822,302 @@ pub fn right_panel(state: &AppState) -> Option<Element<'_, Message>> {
             .height(Length::Fixed(state.player_height))
             .into(),
     )
+}
+
+/// Shared lyric renderer for the docked pane and the expanded popup.
+fn lyrics_view<'a>(
+    state: &'a AppState,
+    available_width: f32,
+    scroll_id: scrollable::Id,
+    font_size: f32,
+) -> Element<'a, Message> {
+    let display_track = if !matches!(state.playback_state, crate::audio::PlaybackState::Stopped) {
+        state.current_track.as_ref()
+    } else {
+        state.selected_track.as_ref()
+    };
+
+    let Some(track) = display_track else {
+        return container(text("No track selected").color(theme::overlay0()).size(16))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+    };
+
+    if track.lyrics.trim().is_empty() {
+        return container(
+            text("No lyrics available.")
+                .color(theme::overlay0())
+                .size(font_size.max(14.0))
+                .align_y(iced::alignment::Vertical::Center)
+                .align_x(iced::alignment::Horizontal::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into();
+    }
+
+    let lrc_lines = parse_lrc(&track.lyrics);
+    if lrc_lines.is_empty() {
+        // Unsynchronized lyrics: guard every line so RTL text keeps the same
+        // left margin as the rest of the block.
+        return scrollable(
+            container(
+                text(guard_lines(&track.lyrics))
+                    .color(theme::text())
+                    .size(font_size),
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .center_x(Length::Fill),
+        )
+        .id(scroll_id)
+        .height(Length::Fill)
+        .into();
+    }
+
+    let adjusted_pos = state.position.saturating_sub(LYRICS_OFFSET);
+    let active_idx = lrc_lines
+        .iter()
+        .position(|l| l.time > adjusted_pos)
+        .map(|idx| if idx > 0 { idx - 1 } else { 0 })
+        .unwrap_or_else(|| lrc_lines.len() - 1);
+
+    let spacer = font_size * 6.35;
+    let line_padding: [f32; 2] = if font_size > 20.0 {
+        [8.0, 12.0]
+    } else {
+        [4.0, 8.0]
+    };
+    let mut lines_col = column![]
+        .spacing(font_size * 0.35)
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+    lines_col = lines_col.push(Space::with_height(spacer));
+
+    for (i, line) in lrc_lines.iter().enumerate() {
+        let emphasis = lyric_emphasis(state, i, active_idx, &track.path);
+        let line_time = line.time;
+        let line_font = crate::ui::icons::UI_FONT;
+        let line_color = theme::lerp_color(theme::overlay0(), theme::accent(), emphasis);
+        let char_width = 0.60 * font_size;
+        let max_chars = ((available_width / char_width).floor() as usize).max(10);
+
+        let mut text_col = column![]
+            .spacing(2)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+        for sub_line in wrap_text(&line.text, max_chars) {
+            text_col = text_col.push(
+                text(sub_line)
+                    .size(font_size)
+                    .font(line_font)
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center),
+            );
+        }
+
+        let line_btn = button(
+            container(text_col)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center),
+        )
+        .on_press(Message::SeekToLyric(line_time))
+        .width(Length::Fill)
+        .padding(line_padding)
+        .style(
+            move |_theme: &iced::Theme, status: iced::widget::button::Status| {
+                let is_hovered = matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                );
+                iced::widget::button::Style {
+                    background: if is_hovered {
+                        Some(iced::Background::Color(theme::with_alpha(
+                            theme::accent(),
+                            0.1,
+                        )))
+                    } else {
+                        None
+                    },
+                    text_color: if is_hovered {
+                        theme::text()
+                    } else {
+                        line_color
+                    },
+                    border: iced::Border::default(),
+                    shadow: if is_hovered {
+                        iced::Shadow::default()
+                    } else {
+                        iced::Shadow {
+                            color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.55 * emphasis),
+                            offset: [0.0, 1.0 + 3.0 * emphasis].into(),
+                            blur_radius: 3.0 + 9.0 * emphasis,
+                        }
+                    },
+                }
+            },
+        );
+
+        lines_col = lines_col.push(line_btn);
+    }
+    lines_col = lines_col.push(Space::with_height(spacer));
+
+    scrollable(
+        container(lines_col)
+            .width(Length::Fill)
+            .padding([font_size, 12.0])
+            .center_x(Length::Fill),
+    )
+    .id(scroll_id)
+    .height(Length::Fill)
+    .into()
+}
+
+/// Rounded, resizable full-window lyrics popup.
+pub fn lyrics_expanded_view<'a>(state: &'a AppState) -> Element<'a, Message> {
+    let max_width = (state.window_width - 80.0).max(420.0);
+    let max_height = (state.window_height - 80.0).max(320.0);
+    let width = state.lyrics_popup_width.clamp(420.0, max_width);
+    let height = state.lyrics_popup_height.clamp(320.0, max_height);
+    let font_size = (width / 42.0).clamp(18.0, 30.0);
+
+    let title = state
+        .current_track
+        .as_ref()
+        .or(state.selected_track.as_ref())
+        .map(|track| {
+            if track.artist.is_empty() {
+                track.title.clone()
+            } else {
+                format!("{} — {}", track.title, track.artist)
+            }
+        })
+        .unwrap_or_else(|| "No track selected".into());
+
+    let close_btn = button(
+        text("\u{f00d}")
+            .font(crate::ui::icons::NERD_FONT_MONO)
+            .size(15),
+    )
+    .on_press(Message::ToggleLyricsExpanded)
+    .padding([5, 9])
+    .style(|_theme, status| {
+        let hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        iced::widget::button::Style {
+            background: Some(iced::Background::Color(if hovered {
+                theme::surface0()
+            } else {
+                iced::Color::TRANSPARENT
+            })),
+            text_color: if hovered {
+                theme::accent()
+            } else {
+                theme::subtext()
+            },
+            border: iced::Border {
+                radius: 5.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    });
+
+    let header = row![
+        text("Lyrics")
+            .size(16)
+            .font(crate::ui::icons::UI_FONT_BOLD)
+            .color(theme::accent()),
+        Space::with_width(12),
+        text(title).size(13).color(theme::subtext()),
+        Space::with_width(Length::Fill),
+        close_btn,
+    ]
+    .align_y(Alignment::Center)
+    .padding([12, 16]);
+
+    let resizer = mouse_area(
+        container(Space::new(Length::Fixed(24.0), Length::Fixed(24.0))).style(
+            move |_theme: &iced::Theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(if state.dragging_lyrics_popup {
+                    theme::accent()
+                } else {
+                    theme::surface0()
+                })),
+                border: iced::Border {
+                    radius: 3.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+    )
+    .on_press(Message::LyricsPopupDragStart)
+    .on_release(Message::LyricsPopupDragEnd)
+    .interaction(iced::mouse::Interaction::ResizingHorizontally);
+
+    let body = stack![
+        container(lyrics_view(
+            state,
+            (width - 64.0).max(100.0),
+            state.lyrics_expanded_scroll_id.clone(),
+            font_size,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill),
+        container(resizer)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 0.0,
+            }),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let popup = container(column![header, body].spacing(0))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::base())),
+            border: iced::Border {
+                color: theme::surface0(),
+                width: 1.0,
+                radius: 18.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+                offset: [0.0, 18.0].into(),
+                blur_radius: 48.0,
+            },
+            text_color: Some(theme::text()),
+        });
+
+    container(popup)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::with_alpha(
+                theme::base(),
+                0.78,
+            ))),
+            ..Default::default()
+        })
+        .into()
 }
 
 pub struct LrcLine {

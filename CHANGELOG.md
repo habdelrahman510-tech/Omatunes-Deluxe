@@ -8,10 +8,16 @@ credited in [README.md](README.md).
 
 ### Added
 
-- Anonymous YouTube Music integration in a new **Online** tab in both the main navigation and the right panel: paged song/album/playlist/artist search, collection browsing, radios, artist pages, public URL import, history, queue/play-next/save/download, artwork, synced lyrics and MPRIS parity.
+- Anonymous YouTube Music integration in a new **Online** tab: paged song/album/playlist/artist search, collection browsing, radios, artist pages, public URL import, history, queue/play-next/save/download, artwork, synced lyrics and MPRIS parity.
 - Online audio is resolved with `yt-dlp` and cached before playback, so Omatunes' existing local-file engine, preload path and MPRIS pipeline remain the only player.
 - **Settings → Online** for the `yt-dlp` path, audio format selector, fallback result count, download directory, streaming cache size and artist popular-songs ordering.
 - Omatunes-native online history in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage.
+- A resizable rounded lyrics popup opened from the Lyrics tab, with larger type and Escape-to-close.
+
+### Changed
+
+- Online now sits on a full-width stand below the left navigation, with a second shortcut on the lower right beside Settings; it no longer appears in the right panel's tab strip.
+- Online artwork prefers the largest advertised YouTube Music thumbnail, then compares real JPEG dimensions across every public variant instead of accepting the first tiny image or a missing-image placeholder.
 
 ### Scope
 

@@ -587,23 +587,34 @@ pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result
 }
 
 pub fn fetch_thumbnail(result: &OnlineResult) -> Option<Vec<u8>> {
-    let url = if result.thumbnail.starts_with("http") {
-        result.thumbnail.clone()
-    } else {
-        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", result.video_id)
-    };
-    let mut reader = agent()
-        .get(&url)
-        .call()
-        .ok()?
-        .into_reader()
-        .take(THUMB_MAX_BYTES + 1);
-    let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes).ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > THUMB_MAX_BYTES {
-        return None;
+    let mut best: Option<(u64, Vec<u8>)> = None;
+
+    for url in thumbnail_urls(result) {
+        let Ok(response) = agent().get(&url).call() else {
+            continue;
+        };
+        let mut reader = response.into_reader().take(THUMB_MAX_BYTES + 1);
+        let mut bytes = Vec::new();
+        if reader.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        if bytes.len() as u64 > THUMB_MAX_BYTES {
+            continue;
+        }
+        let Some((width, height)) = jpeg_dimensions(&bytes) else {
+            continue;
+        };
+
+        // `maxresdefault` can return a valid 120x90 placeholder when no full
+        // resolution image exists. Do not settle for the first JPEG; keep the
+        // largest real one from every public thumbnail variant.
+        let pixels = u64::from(width) * u64::from(height);
+        if best.as_ref().map_or(true, |(current, _)| pixels > *current) {
+            best = Some((pixels, bytes));
+        }
     }
-    Some(bytes)
+
+    best.map(|(_, bytes)| bytes)
 }
 
 pub fn fetch_lyrics(title: &str, artist: &str) -> Result<Lyrics, String> {
@@ -838,7 +849,10 @@ fn parse_list_item(renderer: &Value) -> Option<OnlineResult> {
         .find(|s| !s.eq_ignore_ascii_case(&artist))
         .cloned()
         .unwrap_or_default();
-    let thumbnail = deep_find_string(renderer, "url").unwrap_or_default();
+    let thumbnail = best_thumbnail(renderer).unwrap_or_else(|| {
+        deep_find_string(renderer, "url")
+            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"))
+    });
     Some(OnlineResult {
         source_url: watch_url(&video_id),
         video_id,
@@ -883,7 +897,8 @@ fn parse_panel_item(renderer: &Value) -> Option<OnlineResult> {
         .cloned()
         .unwrap_or_else(|| "Unknown artist".into());
     let album = byline.get(1).cloned().unwrap_or_default();
-    let thumbnail = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+    let thumbnail = best_thumbnail(renderer)
+        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
     Some(OnlineResult {
         source_url: watch_url(&video_id),
         video_id,
@@ -994,6 +1009,155 @@ fn find_all<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
     let mut out = Vec::new();
     collect_by_key(value, key, &mut out);
     out
+}
+
+/// YouTube Music sends several thumbnail sizes per item. The first `url` is
+/// usually a 60px smudge, so choose the largest advertised variant instead.
+fn best_thumbnail(value: &Value) -> Option<String> {
+    fn walk(value: &Value, best: &mut Option<(u64, String)>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(items) = map.get("thumbnails").and_then(Value::as_array) {
+                    for item in items {
+                        let Some(url) = item.get("url").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if !url.starts_with("https://") {
+                            continue;
+                        }
+                        let width = item.get("width").and_then(Value::as_u64).unwrap_or(0);
+                        let height = item.get("height").and_then(Value::as_u64).unwrap_or(0);
+                        let score = width.saturating_mul(height);
+                        let better = best.as_ref().map_or(true, |(current, current_url)| {
+                            score > *current || (score == *current && url.len() > current_url.len())
+                        });
+                        if better {
+                            *best = Some((score, url.to_string()));
+                        }
+                    }
+                }
+                for child in map.values() {
+                    walk(child, best);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, best);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut best = None;
+    walk(value, &mut best);
+    best.map(|(_, url)| url)
+}
+
+/// Turn whatever thumbnail the API gave us into an ordered list of candidate
+/// full-size images. YouTube's `maxresdefault` is attempted first because the
+/// Music API's small `lh3` images look dreadful in a full-screen player.
+fn thumbnail_urls(result: &OnlineResult) -> Vec<String> {
+    let original = if result.thumbnail.starts_with("http") {
+        result.thumbnail.clone()
+    } else {
+        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", result.video_id)
+    };
+    let mut urls = Vec::new();
+
+    for name in [
+        "maxresdefault",
+        "hq720",
+        "sddefault",
+        "hqdefault",
+        "mqdefault",
+    ] {
+        let candidate = format!("https://i.ytimg.com/vi/{}/{name}.jpg", result.video_id);
+        if !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
+    }
+
+    if original.contains("googleusercontent.com") {
+        if let Some(pos) = original.rfind('=') {
+            let base = &original[..pos];
+            let suffix = &original[pos..];
+            if suffix.starts_with("=w") || suffix.starts_with("=s") {
+                for candidate in [
+                    format!("{base}=w1200-h1200-l90-rj"),
+                    format!("{base}=s1200"),
+                ] {
+                    if !urls.contains(&candidate) {
+                        urls.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    if !urls.contains(&original) {
+        urls.push(original);
+    }
+    urls
+}
+
+/// Read the image size straight from a JPEG SOF marker. YouTube serves real
+/// JPEGs, but missing variants are often valid 120x90 placeholders, so the
+/// magic bytes alone are not enough to judge quality.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+
+    let mut at = 2;
+    while at < bytes.len() {
+        if bytes[at] != 0xFF {
+            at += 1;
+            continue;
+        }
+        while at < bytes.len() && bytes[at] == 0xFF {
+            at += 1;
+        }
+        if at >= bytes.len() {
+            break;
+        }
+        let marker = bytes[at];
+        at += 1;
+
+        if marker == 0x01 || marker == 0xD8 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if at + 2 > bytes.len() {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+        if len < 2 {
+            break;
+        }
+        let is_sof = matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        );
+        if is_sof {
+            if at + 7 > bytes.len() {
+                break;
+            }
+            let height = u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]);
+            let width = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
+            if width > 0 && height > 0 {
+                return Some((u32::from(width), u32::from(height)));
+            }
+            break;
+        }
+        if at + len > bytes.len() {
+            break;
+        }
+        at += len;
+    }
+    None
 }
 
 fn deep_find_string(value: &Value, key: &str) -> Option<String> {
@@ -1126,5 +1290,48 @@ mod tests {
             first.file_name().and_then(|s| s.to_str()),
             Some("dQw4w9WgXcQ.audio")
         );
+    }
+
+    #[test]
+    fn picks_largest_thumbnail_advertised_by_youtube_music() {
+        let value = json!({"thumbnail": {"thumbnails": [
+            {"url": "https://small.invalid/60.jpg", "width": 60, "height": 60},
+            {"url": "https://large.invalid/1200.jpg", "width": 1200, "height": 1200}
+        ]}});
+        assert_eq!(
+            best_thumbnail(&value).as_deref(),
+            Some("https://large.invalid/1200.jpg")
+        );
+    }
+
+    #[test]
+    fn thumbnail_candidates_try_high_resolution_sources_first() {
+        let result = OnlineResult {
+            video_id: "dQw4w9WgXcQ".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration: Duration::ZERO,
+            thumbnail: "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj".into(),
+            browse_id: None,
+            source_url: watch_url("dQw4w9WgXcQ"),
+        };
+        let urls = thumbnail_urls(&result);
+        assert!(urls[0].contains("maxresdefault.jpg"));
+        assert!(urls.iter().any(|url| url.contains("w1200-h1200")));
+        assert!(urls.last().unwrap().contains("googleusercontent.com"));
+    }
+
+    #[test]
+    fn jpeg_dimensions_reads_the_sof_header() {
+        let bytes = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xC0, // SOF0
+            0x00, 0x11, // segment length
+            0x08, // precision
+            0x01, 0xE0, // height 480
+            0x02, 0x80, // width 640
+        ];
+        assert_eq!(jpeg_dimensions(&bytes), Some((640, 480)));
     }
 }
