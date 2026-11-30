@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, row, scrollable, text_input, Space};
+use iced::widget::{button, column, container, row, scrollable, text_input, tooltip, Space};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{AppState, Message, ViewMode};
@@ -45,13 +45,75 @@ fn duration_text(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+fn menu_item(label: &'static str, message: Message) -> Element<'static, Message> {
+    button(text(label).size(11).font(crate::ui::icons::UI_FONT))
+        .on_press(message)
+        .width(Length::Fill)
+        .padding([5, 9])
+        .style(|_theme, status| {
+            let hovered = matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            );
+            iced::widget::button::Style {
+                background: Some(iced::Background::Color(if hovered {
+                    theme::surface0()
+                } else {
+                    theme::mantle()
+                })),
+                text_color: if hovered {
+                    theme::accent()
+                } else {
+                    theme::text()
+                },
+                border: iced::Border {
+                    color: theme::surface0(),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn row_menu(index: usize) -> Element<'static, Message> {
+    let actions = column![
+        menu_item("Play", Message::OnlinePlaySelected(index)),
+        menu_item("＋ Queue", Message::OnlineQueueSelected(index)),
+        menu_item("Play next", Message::OnlinePlayNextSelected(index)),
+        menu_item("Save to Webby", Message::OnlineSaveSelected(index)),
+        menu_item("↓ Download", Message::OnlineDownloadSelected(index)),
+        menu_item("Radio", Message::OnlineRadioSelected(index)),
+        menu_item("Artist page", Message::OnlineArtistSelected(index)),
+    ]
+    .spacing(3);
+
+    container(actions)
+        .width(Length::Fixed(168.0))
+        .padding(6)
+        .align_x(iced::alignment::Horizontal::Right)
+        .style(|_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::base())),
+            border: iced::Border {
+                color: theme::surface0(),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
 fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, Message> {
     let Some(result) = state.online_results.get(index) else {
         return Space::new(Length::Fill, Length::Fixed(0.0)).into();
     };
     let selected = state.online_selected == Some(index);
+    let menu_open = state.online_row_menu == Some(index);
     let title_size = if compact { 12 } else { 13 };
-    let body = row![
+
+    let select_body = row![
         column![
             text(result.title.clone())
                 .size(title_size)
@@ -72,7 +134,7 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
     .spacing(8)
     .align_y(Alignment::Center);
 
-    button(body)
+    let select = button(select_body)
         .on_press(Message::OnlineSelect(index))
         .width(Length::Fill)
         .padding([8, 10])
@@ -101,7 +163,64 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
                 },
                 ..Default::default()
             }
-        })
+        });
+
+    let more_button = button(
+        text("\u{f142}")
+            .font(crate::ui::icons::NERD_FONT)
+            .size(13)
+            .color(if menu_open || selected {
+                theme::accent()
+            } else {
+                theme::subtext()
+            }),
+    )
+    .on_press(Message::OnlineRowMenu(index))
+    .padding([7, 9])
+    .style(move |_theme, status| {
+        let hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        iced::widget::button::Style {
+            background: Some(iced::Background::Color(if hovered || menu_open {
+                theme::surface0()
+            } else {
+                iced::Color::TRANSPARENT
+            })),
+            text_color: if hovered || menu_open {
+                theme::accent()
+            } else {
+                theme::subtext()
+            },
+            border: iced::Border {
+                color: if menu_open {
+                    theme::accent()
+                } else {
+                    iced::Color::TRANSPARENT
+                },
+                width: if menu_open { 1.0 } else { 0.0 },
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    });
+
+    let more = tooltip(
+        more_button,
+        text("More actions").size(11),
+        tooltip::Position::Left,
+    );
+
+    let mut item = column![row![select, more].spacing(4).align_y(Alignment::Center)].spacing(4);
+    if menu_open {
+        item = item.push(row_menu(index));
+    }
+
+    container(item)
+        .width(Length::Fill)
+        .padding([2, 4])
+        .style(|_| iced::widget::container::Style::default())
         .into()
 }
 
@@ -155,16 +274,12 @@ fn mode_row(state: &AppState, with_more: bool) -> Element<'_, Message> {
     controls.into()
 }
 
-fn collection_list(state: &AppState, compact: bool) -> Option<Element<'_, Message>> {
+fn collection_list(state: &AppState, limit: usize) -> Option<Element<'_, Message>> {
     if state.online_collections.is_empty() {
         return None;
     }
     let mut collections = column![].spacing(5);
-    for collection in state
-        .online_collections
-        .iter()
-        .take(if compact { 8 } else { 20 })
-    {
+    for collection in state.online_collections.iter().take(limit) {
         let label = if collection.subtitle.is_empty() {
             collection.title.clone()
         } else {
@@ -177,9 +292,7 @@ fn collection_list(state: &AppState, compact: bool) -> Option<Element<'_, Messag
                         .font(crate::ui::icons::NERD_FONT_MONO)
                         .size(12)
                         .color(theme::accent()),
-                    text(label)
-                        .size(if compact { 12 } else { 13 })
-                        .color(theme::text()),
+                    text(label).size(13).color(theme::text()),
                 ]
                 .spacing(8),
             )
@@ -211,152 +324,44 @@ fn collection_list(state: &AppState, compact: bool) -> Option<Element<'_, Messag
     Some(collections.into())
 }
 
-/// Minimal main-area launcher. The far-right panel owns the result list.
+/// Far-right launcher. The main area owns the large result list.
 fn launcher(state: &AppState) -> Element<'_, Message> {
-    let header = row![
-        text("\u{f0ac}")
-            .font(crate::ui::icons::NERD_FONT_MONO)
-            .size(24)
-            .color(theme::accent()),
-        text("Webby")
-            .size(24)
-            .font(crate::ui::icons::UI_FONT_BOLD)
-            .color(theme::text()),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-
-    let actions = row![
-        pill(
-            "Open panel",
-            Message::SelectViewMode(ViewMode::Online),
-            true
-        ),
-        pill("History", Message::OnlineHistory, false),
-    ]
-    .spacing(6);
-
-    let card = container(
-        column![
-            header,
-            text(state.online_status.clone())
-                .size(12)
-                .color(if state.online_busy {
-                    theme::accent()
-                } else {
-                    theme::subtext()
-                }),
-            Space::with_height(6),
-            search_row(state),
-            import_row(state),
-            actions,
-            text("Double-click a result in the far-right panel to play.")
-                .size(11)
-                .color(theme::overlay0()),
-        ]
-        .spacing(10)
-        .padding(24),
-    )
-    .max_width(620.0)
-    .style(|_| iced::widget::container::Style {
-        background: Some(iced::Background::Color(theme::mantle())),
-        border: iced::Border {
-            color: theme::surface0(),
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    });
-
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(24)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
-}
-
-/// Far-right Webby panel with the full result list.
-fn panel(state: &AppState) -> Element<'_, Message> {
     let header = row![
         text("\u{f0ac}")
             .font(crate::ui::icons::NERD_FONT_MONO)
             .size(18)
             .color(theme::accent()),
-        column![
-            text("Webby")
-                .size(14)
-                .font(crate::ui::icons::UI_FONT_BOLD)
-                .color(theme::text()),
-            text(state.online_status.clone())
-                .size(11)
-                .color(if state.online_busy {
-                    theme::accent()
-                } else {
-                    theme::subtext()
-                }),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
+        text("Webby")
+            .size(14)
+            .font(crate::ui::icons::UI_FONT_BOLD)
+            .color(theme::text()),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut content = column![
+    let content = column![
         header,
+        text(state.online_status.clone())
+            .size(11)
+            .color(if state.online_busy {
+                theme::accent()
+            } else {
+                theme::subtext()
+            }),
         search_row(state),
         import_row(state),
         mode_row(state, true),
+        pill(
+            "Open Webby",
+            Message::SelectViewMode(ViewMode::Online),
+            true
+        ),
+        text("↑/↓ moves · Enter or double-click plays · ⋮ for actions")
+            .size(10)
+            .color(theme::overlay0()),
     ]
     .spacing(8)
     .padding([10, 10]);
-
-    if let Some(collections) = collection_list(state, true) {
-        content = content.push(collections);
-    }
-
-    let mut rows = column![].spacing(3);
-    for index in 0..state.online_results.len() {
-        rows = rows.push(result_row(state, index, true));
-    }
-    if state.online_results.is_empty() {
-        rows = rows.push(
-            container(
-                text("Search above, or open History. Double-click a result to play.")
-                    .size(11)
-                    .color(theme::overlay0()),
-            )
-            .width(Length::Fill)
-            .padding(12),
-        );
-    }
-
-    content = content.push(
-        scrollable(rows)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .id(scrollable::Id::new("online_panel_scroll")),
-    );
-
-    let selected = state.online_selected.unwrap_or(0);
-    let primary_actions = row![
-        pill("＋ Queue", Message::OnlineQueueSelected(selected), false),
-        pill("Next", Message::OnlinePlayNextSelected(selected), false),
-        pill("Save", Message::OnlineSaveSelected(selected), false),
-        pill(
-            "↓ Download",
-            Message::OnlineDownloadSelected(selected),
-            false
-        ),
-    ]
-    .spacing(6);
-    let secondary_actions = row![
-        pill("Radio", Message::OnlineRadioSelected(selected), false),
-        pill("Artist", Message::OnlineArtistSelected(selected), false),
-    ]
-    .spacing(6);
-    content = content.push(column![primary_actions, secondary_actions].spacing(6));
 
     container(content)
         .width(Length::Fill)
@@ -368,11 +373,80 @@ fn panel(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
-/// `compact` is the far-right panel; the main view is a minimal launcher.
+/// Main Webby play area: a large result list with per-row overflow menus.
+fn main_view(state: &AppState) -> Element<'_, Message> {
+    let header = row![
+        text("\u{f0ac}")
+            .font(crate::ui::icons::NERD_FONT_MONO)
+            .size(24)
+            .color(theme::accent()),
+        column![
+            text("Webby")
+                .size(22)
+                .font(crate::ui::icons::UI_FONT_BOLD)
+                .color(theme::text()),
+            text(state.online_status.clone())
+                .size(12)
+                .color(if state.online_busy {
+                    theme::accent()
+                } else {
+                    theme::subtext()
+                }),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        text("↑/↓ navigate · Enter plays · double-click plays")
+            .size(10)
+            .color(theme::overlay0()),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut content = column![header].spacing(12).padding([18, 20]);
+    if let Some(collections) = collection_list(state, 20) {
+        content = content.push(collections);
+    }
+
+    let mut rows = column![].spacing(2);
+    for index in 0..state.online_results.len() {
+        rows = rows.push(result_row(state, index, false));
+    }
+    if state.online_results.is_empty() {
+        rows = rows.push(
+            container(
+                text(
+                    "Use the Webby launcher on the right to search, import a URL, or open History.",
+                )
+                .size(12)
+                .color(theme::overlay0()),
+            )
+            .width(Length::Fill)
+            .padding(20),
+        );
+    }
+
+    content = content.push(
+        scrollable(rows)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .id(scrollable::Id::new("online_results_scroll")),
+    );
+
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::base())),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// `compact` is the far-right launcher; the main view is the full play area.
 pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     if compact {
-        panel(state)
-    } else {
         launcher(state)
+    } else {
+        main_view(state)
     }
 }

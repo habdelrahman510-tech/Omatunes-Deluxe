@@ -445,6 +445,7 @@ pub enum Message {
         error: String,
     },
     OnlineSelect(usize),
+    OnlineRowMenu(usize),
     OnlinePlaySelected(usize),
     OnlinePlayNextSelected(usize),
     OnlineQueueSelected(usize),
@@ -842,7 +843,9 @@ pub struct AppState {
     pub online_results: Vec<crate::online::OnlineResult>,
     pub online_collections: Vec<crate::online::OnlineCollection>,
     pub online_history: Vec<crate::online::OnlineResult>,
+    pub online_tracks: Vec<Track>,
     pub online_selected: Option<usize>,
+    pub online_row_menu: Option<usize>,
     pub online_continuation: Option<String>,
     pub online_active_collection: Option<String>,
     pub online_status: String,
@@ -1182,7 +1185,9 @@ impl AppState {
             online_results: Vec::new(),
             online_collections: Vec::new(),
             online_history: Vec::new(),
+            online_tracks: Vec::new(),
             online_selected: None,
+            online_row_menu: None,
             online_continuation: None,
             online_active_collection: None,
             online_status: "Search for music.".into(),
@@ -1401,8 +1406,21 @@ impl AppState {
 
                     let mut restored_queue = Vec::new();
                     for path in last_queue {
-                        if let Some(t) = state.all_tracks.iter().find(|track| track.path == path) {
-                            restored_queue.push(t.clone());
+                        let restored = state
+                            .all_tracks
+                            .iter()
+                            .find(|track| track.path == path)
+                            .cloned()
+                            .or_else(|| {
+                                state
+                                    .online_tracks
+                                    .iter()
+                                    .find(|track| track.path == path)
+                                    .cloned()
+                            });
+                        if let Some(track) = restored.filter(|t| online::audio_file_ready(&t.path))
+                        {
+                            restored_queue.push(track);
                         }
                     }
                     if !restored_queue.is_empty() {
@@ -1412,7 +1430,19 @@ impl AppState {
                     }
 
                     if let Some(track_path) = last_track {
-                        if let Some(track) = state.all_tracks.iter().find(|t| t.path == track_path)
+                        let restored = state
+                            .all_tracks
+                            .iter()
+                            .find(|t| t.path == track_path)
+                            .cloned()
+                            .or_else(|| {
+                                state
+                                    .online_tracks
+                                    .iter()
+                                    .find(|t| t.path == track_path)
+                                    .cloned()
+                            });
+                        if let Some(track) = restored.filter(|t| online::audio_file_ready(&t.path))
                         {
                             let cover_data = load_cover(&track.path);
                             let t = Track {
@@ -1432,6 +1462,13 @@ impl AppState {
                                 .audio
                                 .send(AudioCommand::Seek(Duration::from_secs(last_pos)));
                             state.audio.send(AudioCommand::Pause);
+                        } else {
+                            // A pruned or half-finished Webby cache file must not
+                            // be handed to the audio engine on every launch.
+                            crate::db::write(|db| {
+                                db.last_track_path = None;
+                                db.last_position_secs = 0;
+                            });
                         }
                     }
                 } else {
@@ -3989,9 +4026,21 @@ impl AppState {
 
                         let mut restored_queue = Vec::new();
                         for path in last_queue {
-                            if let Some(t) = self.all_tracks.iter().find(|track| track.path == path)
+                            let restored = self
+                                .all_tracks
+                                .iter()
+                                .find(|track| track.path == path)
+                                .cloned()
+                                .or_else(|| {
+                                    self.online_tracks
+                                        .iter()
+                                        .find(|track| track.path == path)
+                                        .cloned()
+                                });
+                            if let Some(track) =
+                                restored.filter(|t| online::audio_file_ready(&t.path))
                             {
-                                restored_queue.push(t.clone());
+                                restored_queue.push(track);
                             }
                         }
                         if !restored_queue.is_empty() {
@@ -4001,8 +4050,19 @@ impl AppState {
                         }
 
                         if let Some(track_path) = last_track {
+                            let restored = self
+                                .all_tracks
+                                .iter()
+                                .find(|t| t.path == track_path)
+                                .cloned()
+                                .or_else(|| {
+                                    self.online_tracks
+                                        .iter()
+                                        .find(|t| t.path == track_path)
+                                        .cloned()
+                                });
                             if let Some(track) =
-                                self.all_tracks.iter().find(|t| t.path == track_path)
+                                restored.filter(|t| online::audio_file_ready(&t.path))
                             {
                                 let cover_data = load_cover(&track.path);
                                 let t = Track {
@@ -4021,6 +4081,11 @@ impl AppState {
                                 self.audio
                                     .send(AudioCommand::Seek(Duration::from_secs(last_pos)));
                                 self.audio.send(AudioCommand::Pause);
+                            } else {
+                                crate::db::write(|db| {
+                                    db.last_track_path = None;
+                                    db.last_position_secs = 0;
+                                });
                             }
                         }
                     }
@@ -4398,6 +4463,20 @@ impl AppState {
             }
 
             Message::KeyboardArrowUp => {
+                if self.view_mode == ViewMode::Online && !self.online_results.is_empty() {
+                    let next =
+                        step_online_selection(self.online_selected, self.online_results.len(), -1)
+                            .unwrap_or(0);
+                    self.online_selected = Some(next);
+                    self.online_row_menu = None;
+                    return iced::widget::scrollable::scroll_to(
+                        iced::widget::scrollable::Id::new("online_results_scroll"),
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: (next as f32 * 52.0 - 160.0).max(0.0),
+                        },
+                    );
+                }
                 if (self.is_hovering_tracklist || self.active_focus == Some(ActiveFocus::Tracklist))
                     && !self.tracks.is_empty()
                 {
@@ -4530,6 +4609,20 @@ impl AppState {
             }
 
             Message::KeyboardArrowDown => {
+                if self.view_mode == ViewMode::Online && !self.online_results.is_empty() {
+                    let next =
+                        step_online_selection(self.online_selected, self.online_results.len(), 1)
+                            .unwrap_or(0);
+                    self.online_selected = Some(next);
+                    self.online_row_menu = None;
+                    return iced::widget::scrollable::scroll_to(
+                        iced::widget::scrollable::Id::new("online_results_scroll"),
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: (next as f32 * 52.0 - 160.0).max(0.0),
+                        },
+                    );
+                }
                 if (self.is_hovering_tracklist || self.active_focus == Some(ActiveFocus::Tracklist))
                     && !self.tracks.is_empty()
                 {
@@ -4892,7 +4985,11 @@ impl AppState {
                         } else if has_playlist_dialog {
                             return Task::done(Message::PlaylistDialogSubmit);
                         } else if !has_shortcuts && !has_context_menu {
-                            if self.active_focus == Some(ActiveFocus::Tracklist) {
+                            if self.view_mode == ViewMode::Online {
+                                if let Some(index) = self.online_selected {
+                                    return Task::done(Message::OnlinePlaySelected(index));
+                                }
+                            } else if self.active_focus == Some(ActiveFocus::Tracklist) {
                                 if let Some(ref track) = self.selected_track {
                                     return Task::done(Message::DoubleClickTrack(track.clone()));
                                 }
@@ -5145,7 +5242,10 @@ impl AppState {
                 // nothing at all. Listening at window level means one press
                 // always closes whatever is open, and the keyboard is released
                 // instead of staying stuck inside an invisible field.
-                let close = if self.lyrics_expanded {
+                let close = if self.online_row_menu.is_some() {
+                    self.online_row_menu = None;
+                    Task::none()
+                } else if self.lyrics_expanded {
                     Task::done(Message::ToggleLyricsExpanded)
                 } else if self.show_period_breakdown.is_some() {
                     Task::done(Message::ClosePeriodBreakdown)
@@ -5649,6 +5749,7 @@ impl AppState {
                 self.online_selected = None;
                 self.online_continuation = None;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.online_mode = online::OnlineMode::Search;
                 self.online_active_collection = None;
                 self.online_status = format!("Searching {}.", self.online_kind.label());
@@ -5666,6 +5767,7 @@ impl AppState {
                 self.online_collections = page.collections;
                 self.online_continuation = page.continuation;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.show_webby_panel();
                 self.online_selected = if self.online_results.is_empty() {
                     None
@@ -5691,6 +5793,7 @@ impl AppState {
                 }
                 self.online_busy = false;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 let previous_continuation = self.online_continuation.clone();
                 let mut known: HashSet<String> = self
                     .online_results
@@ -5725,6 +5828,7 @@ impl AppState {
                         if last_index == index && now.duration_since(at) < Duration::from_millis(350)
                 );
                 self.online_last_click = Some((index, now));
+                self.online_row_menu = None;
                 self.online_selected = self
                     .online_results
                     .get(index)
@@ -5736,28 +5840,42 @@ impl AppState {
                     Task::none()
                 }
             }
+            Message::OnlineRowMenu(index) => {
+                let next_menu = toggle_online_row_menu(self.online_row_menu, index);
+                self.online_row_menu = next_menu;
+                if next_menu == Some(index) {
+                    self.online_selected = self.online_results.get(index).map(|_| index);
+                }
+                Task::none()
+            }
             Message::OnlinePlaySelected(index) => {
+                self.online_row_menu = None;
                 self.online_selected = self.online_results.get(index).map(|_| index);
                 self.online_prepare(online::OnlinePrepareIntent::Play, index)
             }
             Message::OnlinePlayNextSelected(index) => {
+                self.online_row_menu = None;
                 self.online_selected = self.online_results.get(index).map(|_| index);
                 self.online_prepare(online::OnlinePrepareIntent::PlayNext, index)
             }
             Message::OnlineQueueSelected(index) => {
+                self.online_row_menu = None;
                 self.online_selected = self.online_results.get(index).map(|_| index);
                 self.online_prepare(online::OnlinePrepareIntent::Queue, index)
             }
             Message::OnlineSaveSelected(index) => {
+                self.online_row_menu = None;
                 self.online_selected = self.online_results.get(index).map(|_| index);
                 self.online_prepare(online::OnlinePrepareIntent::Save, index)
             }
             Message::OnlineDownloadSelected(index) => {
+                self.online_row_menu = None;
                 self.online_selected = self.online_results.get(index).map(|_| index);
                 self.online_download(index)
             }
             Message::OnlineRadioSelected(index) => {
                 if let Some(result) = self.online_results.get(index).cloned() {
+                    self.online_row_menu = None;
                     self.online_selected = Some(index);
                     self.online_radio(result.video_id)
                 } else {
@@ -5766,6 +5884,7 @@ impl AppState {
             }
             Message::OnlineArtistSelected(index) => {
                 if let Some(result) = self.online_results.get(index).cloned() {
+                    self.online_row_menu = None;
                     self.online_selected = Some(index);
                     self.online_artist(result.artist.clone())
                 } else {
@@ -5790,6 +5909,7 @@ impl AppState {
                 self.online_collections.clear();
                 self.online_continuation = None;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
@@ -5808,6 +5928,7 @@ impl AppState {
                 self.online_active_collection = Some("Imported".into());
                 self.online_results = tracks;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
@@ -5821,6 +5942,7 @@ impl AppState {
                 self.online_results = self.online_history.clone();
                 self.online_collections.clear();
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.show_webby_panel();
                 self.online_selected = if self.online_results.is_empty() {
                     None
@@ -5839,6 +5961,7 @@ impl AppState {
                 self.online_collections.clear();
                 self.online_continuation = None;
                 self.online_last_click = None;
+                self.online_row_menu = None;
                 self.online_selected = None;
                 self.online_active_collection = None;
                 self.online_mode = online::OnlineMode::Search;
@@ -5866,6 +5989,7 @@ impl AppState {
                         return Task::none();
                     }
                 };
+                self.remember_webby_tracks(&tracks);
                 match intent {
                     online::OnlinePrepareIntent::Play => {
                         self.queue = tracks;
@@ -5909,6 +6033,7 @@ impl AppState {
                 if !online::is_current_token(token, self.online_token) {
                     return Task::none();
                 }
+                self.remember_webby_tracks(&tracks);
                 let mut added = false;
                 for track in tracks {
                     if let Some(queued) = self.queue.iter_mut().find(|t| t.id == track.id) {
@@ -8933,6 +9058,28 @@ fn player_window() -> iced::window::Settings {
     }
 }
 
+/// Webby arrow navigation wraps at both ends. With nothing selected, either
+/// direction starts at the first row, matching the old tracklist behaviour.
+fn step_online_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let next = match current {
+        None => 0,
+        Some(index) if delta < 0 => (index + len - 1) % len,
+        Some(index) => (index + 1) % len,
+    };
+    Some(next)
+}
+
+fn toggle_online_row_menu(current: Option<usize>, index: usize) -> Option<usize> {
+    if current == Some(index) {
+        None
+    } else {
+        Some(index)
+    }
+}
+
 /// Ask for the player window: focus it when it already exists, open it when it
 /// does not. The engine outlives the window, so `show` has to be able to build
 /// one again after the user closed the last one.
@@ -8972,4 +9119,26 @@ pub fn run(background: bool) -> iced::Result {
         .theme(|state: &AppState, _window| state.iced_theme.clone())
         .scale_factor(|state: &AppState, _window| state.font_scale as f64)
         .run_with(move || AppState::new(background))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webby_arrow_navigation_wraps_and_starts_at_first_row() {
+        assert_eq!(step_online_selection(None, 3, 1), Some(0));
+        assert_eq!(step_online_selection(None, 3, -1), Some(0));
+        assert_eq!(step_online_selection(Some(0), 3, -1), Some(2));
+        assert_eq!(step_online_selection(Some(2), 3, 1), Some(0));
+        assert_eq!(step_online_selection(Some(1), 3, 1), Some(2));
+        assert_eq!(step_online_selection(Some(0), 0, 1), None);
+    }
+
+    #[test]
+    fn webby_row_menu_toggles_only_the_matching_row() {
+        assert_eq!(toggle_online_row_menu(None, 4), Some(4));
+        assert_eq!(toggle_online_row_menu(Some(4), 4), None);
+        assert_eq!(toggle_online_row_menu(Some(2), 4), Some(4));
+    }
 }

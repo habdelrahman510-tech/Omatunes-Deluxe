@@ -20,6 +20,19 @@ pub(super) fn is_current_token(token: u64, current: u64) -> bool {
     token == current
 }
 
+/// A Webby cache path is playable only when the download finished. A leftover
+/// `.part` file is deliberately ignored; the audio engine cannot decode it.
+pub(super) fn audio_file_ready(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    path.is_file()
+        && path.extension().is_some()
+        && !name.ends_with(".part")
+        && !name.ends_with(".ytdl")
+        && std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnlinePrepareIntent {
     Play,
@@ -30,7 +43,12 @@ pub enum OnlinePrepareIntent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct OnlineStore {
+    #[serde(default)]
     history: Vec<provider::OnlineResult>,
+    /// Prepared Webby tracks, kept so a restart can restore a Webby queue
+    /// without pretending the streaming cache is part of the music library.
+    #[serde(default)]
+    tracks: Vec<Track>,
 }
 
 fn load_store() -> OnlineStore {
@@ -84,7 +102,57 @@ impl AppState {
 
     pub(super) fn load_online_history(&mut self) {
         migrate_webby_playlist();
-        self.online_history = load_store().history;
+        let mut store = load_store();
+        self.online_history = store.history.clone();
+        self.online_tracks = store
+            .tracks
+            .into_iter()
+            .filter(|track| audio_file_ready(&track.path))
+            .collect();
+        if self.online_tracks.is_empty() {
+            // Older builds never recorded prepared tracks. Rebuild the record
+            // from public history plus whatever complete cache files remain.
+            for result in &store.history {
+                let Some(path) = provider::cached_audio(&result.video_id) else {
+                    continue;
+                };
+                if !audio_file_ready(&path) {
+                    continue;
+                }
+                self.online_tracks.push(online_track(
+                    result,
+                    path,
+                    None,
+                    &provider::Lyrics::default(),
+                ));
+            }
+            store.tracks = self.online_tracks.clone();
+            save_store(&store);
+        }
+    }
+
+    /// Remember prepared Webby tracks in Omatunes' own store so startup can
+    /// restore the last Webby track and queue without rescanning the cache dir.
+    pub(super) fn remember_webby_tracks(&mut self, tracks: &[Track]) {
+        let mut store = load_store();
+        for track in tracks {
+            if !audio_file_ready(&track.path) {
+                continue;
+            }
+            if !store.tracks.iter().any(|t| t.path == track.path) {
+                let mut stored = track.clone();
+                // Covers are re-read from the cached file at restore time;
+                // recording the bytes here would bloat online.json for no gain.
+                stored.cover_data = None;
+                store.tracks.push(stored);
+            }
+        }
+        store.tracks.retain(|t| audio_file_ready(&t.path));
+        if store.tracks.len() > 200 {
+            store.tracks.drain(0..store.tracks.len() - 200);
+        }
+        self.online_tracks = store.tracks.clone();
+        save_store(&store);
     }
 
     pub(super) fn show_webby_panel(&mut self) {
@@ -99,9 +167,9 @@ impl AppState {
             .retain(|item| item.video_id != result.video_id);
         self.online_history.insert(0, result.clone());
         self.online_history.truncate(100);
-        save_store(&OnlineStore {
-            history: self.online_history.clone(),
-        });
+        let mut store = load_store();
+        store.history = self.online_history.clone();
+        save_store(&store);
     }
 
     pub(super) fn online_search(&mut self) -> Task<Message> {
@@ -116,6 +184,7 @@ impl AppState {
         self.online_status = "Searching…".into();
         self.online_mode = OnlineMode::Search;
         self.online_last_click = None;
+        self.online_row_menu = None;
         self.show_webby_panel();
         let kind = self.online_kind;
         let settings = crate::config::get().online_settings();
@@ -141,6 +210,7 @@ impl AppState {
         self.online_busy = true;
         self.online_status = "Loading more…".into();
         self.online_last_click = None;
+        self.online_row_menu = None;
         let kind = self.online_kind;
         let settings = crate::config::get().online_settings();
         Task::perform(
@@ -173,6 +243,7 @@ impl AppState {
         self.online_results.clear();
         self.online_collections.clear();
         self.online_selected = None;
+        self.online_row_menu = None;
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || provider::browse(&browse_id))
@@ -197,6 +268,7 @@ impl AppState {
         self.online_status = "Building a radio…".into();
         self.online_mode = OnlineMode::Search;
         self.online_active_collection = Some("Radio".into());
+        self.online_row_menu = None;
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || provider::radio(&seed))
@@ -221,6 +293,7 @@ impl AppState {
         self.online_status = format!("Loading {name}…");
         self.online_mode = OnlineMode::Search;
         self.online_active_collection = Some(name.clone());
+        self.online_row_menu = None;
         let popular_first = crate::config::get().online_popular_first;
         let task_name = name.clone();
         Task::perform(
@@ -252,6 +325,7 @@ impl AppState {
         self.online_token = token;
         self.online_busy = true;
         self.online_status = "Importing…".into();
+        self.online_row_menu = None;
         let settings = crate::config::get().online_settings();
         Task::perform(
             async move {
@@ -492,5 +566,29 @@ mod tests {
         assert_eq!(track.genre, "Webby");
         assert_eq!(track.lyrics, "[01:30.00] never gonna");
         assert!(track.cover_data.is_some());
+    }
+
+    #[test]
+    fn legacy_webby_store_loads_without_prepared_tracks() {
+        let store: OnlineStore = serde_json::from_str(
+            r#"{"history":[{"video_id":"dQw4w9WgXcQ","title":"Never Gonna","artist":"Rick","album":"","duration":{"secs":211,"nanos":0},"thumbnail":"","browse_id":null,"source_url":"https://music.youtube.com/watch?v=dQw4w9WgXcQ"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(store.history.len(), 1);
+        assert!(store.tracks.is_empty());
+    }
+
+    #[test]
+    fn partial_webby_downloads_are_not_playable() {
+        let dir = std::env::temp_dir().join(format!("omatunes-webby-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let complete = dir.join("complete.webm");
+        let partial = dir.join("partial.webm.part");
+        std::fs::write(&complete, b"audio").unwrap();
+        std::fs::write(&partial, b"audio").unwrap();
+        assert!(audio_file_ready(&complete));
+        assert!(!audio_file_ready(&partial));
+        assert!(!audio_file_ready(&dir.join("missing.webm")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -23,7 +23,7 @@ const SEARCH_FILTERS: [&str; 4] = [
     "EgWKAQIgAWoMEA4QChADEAQQCRAF",               // artists
 ];
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
-const DEFAULT_SEARCH_LIMIT: usize = 25;
+const DEFAULT_SEARCH_LIMIT: usize = 200;
 const DEFAULT_CACHE_FILES: usize = 40;
 const THUMB_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -248,10 +248,21 @@ pub fn prune_cache(keep: usize) {
     let Ok(entries) = std::fs::read_dir(cache_dir()) else {
         return;
     };
+    // Never delete the track that startup will restore or the Webby queue it
+    // belongs to, even when the operator replays an older cached result.
+    let protected: HashSet<PathBuf> = crate::db::get(|db| {
+        let mut paths = HashSet::new();
+        if let Some(path) = &db.last_track_path {
+            paths.insert(path.clone());
+        }
+        paths.extend(db.last_queue_paths.iter().cloned());
+        paths
+    });
     let mut files: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.is_file())
+        .filter(|p| !protected.contains(p))
         .filter_map(|p| p.metadata().and_then(|m| m.modified()).ok().map(|t| (t, p)))
         .collect();
     if files.len() <= keep {

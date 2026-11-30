@@ -10,18 +10,22 @@ credited in [README.md](README.md).
 
 - Anonymous YouTube Music integration in **Webby**: paged song/album/playlist/artist search, collection browsing, radios, artist pages, public URL import, history, queue/play-next/save/download, artwork, synced lyrics and MPRIS parity.
 - Webby searches now follow YouTube Music continuation pages automatically up to 200 results and merge YouTube's own `yt-dlp` search results, so tracks missing from the Music endpoint still appear.
-- Double-click a Webby result to play it; the per-row Play button is gone.
+- Webby results support ↑/↓ navigation, Enter/double-click playback, and a ⋮ menu on each row holding Play, Queue, Play next, Save, Download, Radio and Artist page. Next/Previous now cycle every result in the visible Search/History/collection area instead of only the prepared download window; the queue panel cycles the whole play queue.
 - A resizable rounded lyrics popup opened from the Lyrics tab, with larger type and Escape-to-close.
 
 ### Changed
 
-- Webby is a minimal main-area launcher plus a full result list in the far-right panel; the right panel's tab strip is back, and the lower-right shortcut opens both.
-- Webby's result rows are single-line, action-free, and selected with one click; queue/next/save/download live in one quiet footer.
+- Webby is the large main play area; the far-right panel is now the launcher, with the globe tab and both shortcuts opening it.
+- Webby's result rows stay light and single-line; every action is tucked into the per-row ⋮ menu instead of a footer or permanent Play button.
 - Webby artwork prefers the largest advertised YouTube Music thumbnail, then compares real JPEG dimensions across every public variant instead of accepting the first tiny image or a missing-image placeholder.
 - All user-facing **Online** labels are now **Webby**, including settings, sidebar, tooltips, cached track metadata, toasts, and the saved playlist. Existing `Online` playlists migrate to `Webby` once.
 - Webby audio is resolved with `yt-dlp` and cached before playback, so Omatunes' existing local-file engine, preload path and MPRIS pipeline remain the only player.
 - **Settings → Webby** controls the `yt-dlp` path, audio format selector, search result count (1–200), download directory, streaming cache size and artist popular-songs ordering.
-- Omatunes-native Webby history lives in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage.
+- Omatunes-native Webby history and prepared tracks live in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage. Restarting now restores a Webby track/queue from that record, skips missing or half-finished cache files quietly, and never prunes the current or queued Webby audio.
+
+### Fixed
+
+- Starting with a Webby track as the last played item no longer shows **Could not prepare online audio** or hands a stale cache path to the audio engine. The last track and queue are rebuilt from Omatunes' own Webby record, and an incomplete download is ignored instead of retried forever.
 
 ### Scope
 

@@ -305,15 +305,7 @@ impl AppState {
 
         if let Some(anchor) = self.pending_next_anchor.take() {
             self.clear_pending_next();
-            let previous = self.previous_from(&anchor).or_else(|| {
-                self.current_track
-                    .as_ref()
-                    .and_then(|t| self.previous_from(t))
-            });
-            return match previous {
-                Some(track) => self.play_track_internal(track),
-                None => self.advance_track(-1),
-            };
+            return self.advance_from(Some(&anchor), -1);
         }
 
         self.clear_pending_next();
@@ -327,13 +319,16 @@ impl AppState {
         )
     }
 
-    fn previous_from(&self, track: &Track) -> Option<Track> {
-        if self.queue.is_empty() {
+    /// While Webby is on screen, its visible result list is the navigation
+    /// scope. `queue` is only a window of prepared downloads, so using it here
+    /// is what made Next/Previous stop after two or three Webby tracks.
+    fn webby_index_for(&self, track: &Track) -> Option<usize> {
+        if self.view_mode != ViewMode::Online || self.show_queue_popover {
             return None;
         }
-        let index = self.queue.iter().position(|t| t.id == track.id)?;
-        let previous = (index + self.queue.len() - 1) % self.queue.len();
-        self.queue.get(previous).cloned()
+        self.online_results
+            .iter()
+            .position(|result| result.library_id() == track.id)
     }
 
     /// Bumping the token makes any outstanding commit task harmless.
@@ -355,6 +350,10 @@ impl AppState {
     }
 
     pub(super) fn advance_track(&mut self, delta: i32) -> Task<Message> {
+        self.advance_from(None, delta)
+    }
+
+    fn advance_from(&mut self, anchor: Option<&Track>, delta: i32) -> Task<Message> {
         // Flush pending liked tag for the track we're leaving (fd will be cancelled before next Play)
         if let Some(ref ct) = self.current_track {
             let p = ct.path.clone();
@@ -362,13 +361,31 @@ impl AppState {
                 eprintln!("Flushed pending liked on advance for {}", p.display());
             }
         }
+
+        // Resolve the Webby target before taking a mutable borrow for the
+        // download/prepare task. The pending-next pair can anchor on the track
+        // that was playing when the first press landed.
+        let webby_index = {
+            let from = anchor.or_else(|| self.current_track.as_ref());
+            from.and_then(|track| self.webby_index_for(track))
+                .and_then(|index| {
+                    super::step_online_selection(
+                        Some(index),
+                        self.online_results.len(),
+                        delta as isize,
+                    )
+                })
+        };
+        if let Some(index) = webby_index {
+            return self.online_prepare(super::online::OnlinePrepareIntent::Play, index);
+        }
+
         if self.queue.is_empty() {
             return Task::none();
         }
 
-        let current_idx = self
-            .current_track
-            .as_ref()
+        let current_idx = anchor
+            .or_else(|| self.current_track.as_ref())
             .and_then(|ct| self.queue.iter().position(|t| t.id == ct.id));
         let next_idx = match current_idx {
             Some(i) => {
