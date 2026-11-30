@@ -210,7 +210,7 @@ impl Default for Config {
             watch_library: true,
             ytdlp_path: "yt-dlp".into(),
             online_audio_format: "bestaudio/best".into(),
-            online_search_limit: 25,
+            online_search_limit: 200,
             online_download_dir: "~/Music/Online".into(),
             online_cache_files: 40,
             online_popular_first: false,
@@ -259,7 +259,7 @@ impl Config {
                 .to_string_lossy()
                 .to_string(),
             format: self.online_audio_format.clone(),
-            search_limit: self.online_search_limit.clamp(1, 50),
+            search_limit: self.online_search_limit.clamp(1, 200),
             download_dir: expand_tilde(&self.online_download_dir),
             cache_files: self.online_cache_files.clamp(5, 500),
         }
@@ -384,7 +384,7 @@ theme_preset = "Nord"
 # Webby online music (public/authorized material only).
 # ytdlp_path = "yt-dlp"
 # online_audio_format = "bestaudio/best"
-# online_search_limit = 25
+# online_search_limit = 200
 # online_download_dir = "~/Music/Online"
 # online_cache_files = 40
 # online_popular_first = false
@@ -415,7 +415,7 @@ fn default_online_audio_format() -> String {
 }
 
 fn default_online_search_limit() -> usize {
-    25
+    200
 }
 
 fn default_online_download_dir() -> String {

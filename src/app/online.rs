@@ -55,6 +55,26 @@ fn save_store(store: &OnlineStore) {
     }
 }
 
+/// The old feature name was written into the user's playlist and cached track
+/// metadata. Move it forward once so the UI has no stale "Online" labels.
+fn migrate_webby_playlist() {
+    let needs_migration = crate::db::get(|db| db.playlists.contains_key("Online"));
+    if !needs_migration {
+        return;
+    }
+    crate::db::write(|db| {
+        let Some(old) = db.playlists.remove("Online") else {
+            return;
+        };
+        let target = db.playlists.entry("Webby".into()).or_default();
+        for path in old {
+            if !target.contains(&path) {
+                target.push(path);
+            }
+        }
+    });
+}
+
 impl AppState {
     pub(super) fn persist_online_queue(&mut self) {
         let queue_paths: Vec<PathBuf> = self.queue.iter().map(|t| t.path.clone()).collect();
@@ -63,7 +83,15 @@ impl AppState {
     }
 
     pub(super) fn load_online_history(&mut self) {
+        migrate_webby_playlist();
         self.online_history = load_store().history;
+    }
+
+    pub(super) fn show_webby_panel(&mut self) {
+        if self.right_panel_tab != Some(super::RightPanelTab::Online) {
+            self.right_panel_tab = Some(super::RightPanelTab::Online);
+            crate::db::write(|db| db.right_panel_tab = self.right_panel_tab);
+        }
     }
 
     pub(super) fn record_online_history(&mut self, result: &provider::OnlineResult) {
@@ -87,6 +115,8 @@ impl AppState {
         self.online_busy = true;
         self.online_status = "Searching…".into();
         self.online_mode = OnlineMode::Search;
+        self.online_last_click = None;
+        self.show_webby_panel();
         let kind = self.online_kind;
         let settings = crate::config::get().online_settings();
         Task::perform(
@@ -110,12 +140,16 @@ impl AppState {
         self.online_token = token;
         self.online_busy = true;
         self.online_status = "Loading more…".into();
+        self.online_last_click = None;
         let kind = self.online_kind;
+        let settings = crate::config::get().online_settings();
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || provider::search_more(&token_text, kind))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Continuation task failed: {e}")))
+                tokio::task::spawn_blocking(move || {
+                    provider::search_more(&token_text, kind, settings.search_limit)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Continuation task failed: {e}")))
             },
             move |result| match result {
                 Ok(page) => Message::OnlineMoreLoaded { token, page },
@@ -382,7 +416,7 @@ pub(super) fn online_track(
         title: result.title.clone(),
         artist: result.artist.clone(),
         album: if result.album.is_empty() {
-            "Online".into()
+            "Webby".into()
         } else {
             result.album.clone()
         },
@@ -391,7 +425,7 @@ pub(super) fn online_track(
         disc_number: None,
         duration: result.duration,
         cover_data: cover,
-        genre: "Online".into(),
+        genre: "Webby".into(),
         year: None,
         play_count: 0,
         liked: false,
@@ -454,7 +488,8 @@ mod tests {
             &lyrics,
         );
         assert_eq!(track.id, source.library_id());
-        assert_eq!(track.album, "Online");
+        assert_eq!(track.album, "Webby");
+        assert_eq!(track.genre, "Webby");
         assert_eq!(track.lyrics, "[01:30.00] never gonna");
         assert!(track.cover_data.is_some());
     }

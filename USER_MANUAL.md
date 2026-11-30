@@ -17,7 +17,7 @@ If you just want to get playing, the short version is: launch the app, add your 
 10. [ID3 Tag Editor](#id3-tag-editor)
 11. [Lyrics Tab in the Tag Editor](#lyrics-tab-in-the-tag-editor)
 12. [Online Lookup Helpers](#online-lookup-helpers)
-13. [Anonymous Online Music](#anonymous-online-music)
+13. [Webby](#webby)
 14. [Playlists & Smart Playlists](#playlists--smart-playlists)
 15. [Theming](#theming)
 16. [Waybar Integration](#waybar-integration)
@@ -221,33 +221,34 @@ Two shortcuts in the tag editor save you a trip to the browser's address bar:
 
 ---
 
-## Anonymous Online Music
+## Webby
 
-Omatunes has a dedicated **Online** tab on a full-width stand under the left navigation, plus a second shortcut at the lower right beside Settings. Webby uses public web search/browse endpoints and `yt-dlp` to find and cache audio; it does not import browser cookies, store credentials, or touch private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
+Omatunes has a minimal **Webby** launcher below the left navigation, plus a second shortcut at the lower right beside Settings. Searching opens the full result list in the far-right panel; the globe tab in that panel's strip returns to it. Webby uses public YouTube Music/YouTube endpoints and `yt-dlp` to find and cache audio; it does not import browser cookies, store credentials, or touch private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
 
 ### Searching and browsing
 
 - Pick a search mode with the mode pill: **Songs**, **Albums**, **Playlists**, or **Artists**.
-- Type a query and press **Enter** or **Go**. Albums, playlists and artists appear as cards; clicking one opens its public page as a track list.
-- **More** continues a paged result set when YouTube provides a continuation token.
-- **Artist** loads a selected song's artist page; **Radio** builds a similar-song queue from that song.
+- Type a query and press **Enter** or **Go**. Results appear in the far-right panel. Songs combine YouTube Music results with YouTube's own `yt-dlp` results, deduped and capped at 200 unless you change **Settings → Webby → Webby search results**.
+- Albums, playlists and artists appear as compact cards; clicking one opens its public page as a track list.
+- **More** continues past the automatic cap when YouTube provides a continuation token.
+- **Radio** builds a similar-song queue from the selected song; **Artist** opens that song's artist page.
 - **Import** accepts public `youtube.com`, `music.youtube.com` and `youtu.be` URLs. Playlists are flattened into playable tracks. Arbitrary hosts and login-style URLs are rejected before `yt-dlp` runs.
 
 ### Playing, queueing, saving and downloading
 
-Select a result, then use **Play**, **Queue**, **Next**, **Save**, or **↓ Download**. Omatunes' local audio engine only plays files, so online audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Online` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork uses the largest thumbnail YouTube Music advertises, with high-resolution YouTube variants tried before the small fallback; synced lyrics are looked up from LRCLIB when available.
+Single-click selects a result; **double-click plays it**. The footer handles **Queue**, **Next**, **Save**, **↓ Download**, **Radio** and **Artist**. Omatunes' local audio engine only plays files, so Webby audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Webby` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork uses the largest thumbnail YouTube Music advertises, with high-resolution YouTube variants tried before the small fallback; synced lyrics are looked up from LRCLIB when available.
 
-History is stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. The streaming cache is capped by **Settings → Online → Streaming cache files**; it keeps the newest files and prunes the rest after a successful cache download.
+History is stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. The streaming cache is capped by **Settings → Webby → Streaming cache files**; it keeps the newest files and prunes the rest after a successful cache download.
 
 ### Settings
 
-**Settings → Online** controls:
+**Settings → Webby** controls:
 
 | Setting | Purpose |
 |---|---|
 | `yt-dlp executable` | Name or absolute path of `yt-dlp` |
 | `Audio format selector` | `yt-dlp -f` selector, default `bestaudio/best` |
-| `Fallback search results` | Result count for the bare `yt-dlp` search fallback |
+| `Webby search results` | Automatic result cap for YouTube Music + YouTube results (1–200) |
 | `Download directory` | Destination for **↓ Download** |
 | `Streaming cache files` | Maximum number of cached audio files |
 | `Artist pages: popular songs first` | Adds a public song search after browsing an artist page |

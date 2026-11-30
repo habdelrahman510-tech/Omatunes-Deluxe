@@ -13,8 +13,8 @@ mod achievements;
 mod browse;
 mod companion;
 mod dnd;
-mod overlays;
 pub mod online;
+mod overlays;
 mod playback;
 mod smart_playlists;
 mod tag_editor;
@@ -848,6 +848,7 @@ pub struct AppState {
     pub online_status: String,
     pub online_busy: bool,
     pub online_token: u64,
+    pub online_last_click: Option<(usize, std::time::Instant)>,
 
     // Omatunes enhancements
     pub dragging_queue_index: Option<usize>,
@@ -1187,6 +1188,7 @@ impl AppState {
             online_status: "Search for music.".into(),
             online_busy: false,
             online_token: 0,
+            online_last_click: None,
             dragging_queue_index: None,
             dragging_playlist_sidebar: None,
             dragging_track_index: None,
@@ -1236,7 +1238,7 @@ impl AppState {
             hidden_artists_albums: crate::db::get(|db| db.hidden_artists_albums.clone()),
             playlist_tab: PlaylistTab::Playlists,
             right_panel_tab: db_right_panel_tab.and_then(|t| {
-                if matches!(t, RightPanelTab::Statistics | RightPanelTab::Online) {
+                if matches!(t, RightPanelTab::Statistics) {
                     None
                 } else {
                     Some(t)
@@ -4118,6 +4120,9 @@ impl AppState {
                     self.search_query.clear();
                     self.update_filtered_tracks();
                     self.persist_browse_state();
+                    if mode == ViewMode::Online {
+                        self.show_webby_panel();
+                    }
                 }
                 blur_focus()
             }
@@ -4363,8 +4368,7 @@ impl AppState {
                 let max_lyrics_width = (w - 80.0).max(420.0);
                 let max_lyrics_height = (h - 80.0).max(320.0);
                 self.lyrics_popup_width = self.lyrics_popup_width.clamp(420.0, max_lyrics_width);
-                self.lyrics_popup_height =
-                    self.lyrics_popup_height.clamp(320.0, max_lyrics_height);
+                self.lyrics_popup_height = self.lyrics_popup_height.clamp(320.0, max_lyrics_height);
                 Task::none()
             }
 
@@ -4509,7 +4513,13 @@ impl AppState {
                             if !self.online_results.is_empty() {
                                 let next = self
                                     .online_selected
-                                    .map(|i| if i == 0 { self.online_results.len() - 1 } else { i - 1 })
+                                    .map(|i| {
+                                        if i == 0 {
+                                            self.online_results.len() - 1
+                                        } else {
+                                            i - 1
+                                        }
+                                    })
                                     .unwrap_or(0);
                                 self.online_selected = Some(next);
                             }
@@ -5638,6 +5648,7 @@ impl AppState {
                 self.online_collections.clear();
                 self.online_selected = None;
                 self.online_continuation = None;
+                self.online_last_click = None;
                 self.online_mode = online::OnlineMode::Search;
                 self.online_active_collection = None;
                 self.online_status = format!("Searching {}.", self.online_kind.label());
@@ -5654,22 +5665,23 @@ impl AppState {
                 self.online_results = page.tracks;
                 self.online_collections = page.collections;
                 self.online_continuation = page.continuation;
+                self.online_last_click = None;
+                self.show_webby_panel();
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
                     Some(0)
                 };
-                self.online_status = if self.online_results.is_empty()
-                    && self.online_collections.is_empty()
-                {
-                    "No results. Try another query or search mode.".into()
-                } else {
-                    format!(
-                        "{} · {} result(s)",
-                        self.online_kind.label(),
-                        self.online_results.len().max(self.online_collections.len())
-                    )
-                };
+                self.online_status =
+                    if self.online_results.is_empty() && self.online_collections.is_empty() {
+                        "No results. Try another query or search mode.".into()
+                    } else {
+                        format!(
+                            "{} · {} result(s)",
+                            self.online_kind.label(),
+                            self.online_results.len().max(self.online_collections.len())
+                        )
+                    };
                 Task::none()
             }
             Message::OnlineMore => self.online_more(),
@@ -5678,6 +5690,8 @@ impl AppState {
                     return Task::none();
                 }
                 self.online_busy = false;
+                self.online_last_click = None;
+                let previous_continuation = self.online_continuation.clone();
                 let mut known: HashSet<String> = self
                     .online_results
                     .iter()
@@ -5688,7 +5702,9 @@ impl AppState {
                         self.online_results.push(track);
                     }
                 }
-                self.online_continuation = page.continuation;
+                self.online_continuation = page
+                    .continuation
+                    .filter(|token| Some(token) != previous_continuation.as_ref());
                 self.online_status = format!("{} result(s)", self.online_results.len());
                 Task::none()
             }
@@ -5698,12 +5714,27 @@ impl AppState {
                 }
                 self.online_busy = false;
                 self.online_status = error.clone();
-                self.push_toast("Online music failed", error.as_str(), ToastKind::Info);
+                self.push_toast("Webby failed", error.as_str(), ToastKind::Info);
                 Task::none()
             }
             Message::OnlineSelect(index) => {
-                self.online_selected = self.online_results.get(index).map(|_| Some(index)).unwrap_or(None);
-                Task::none()
+                let now = std::time::Instant::now();
+                let double_click = matches!(
+                    self.online_last_click,
+                    Some((last_index, at))
+                        if last_index == index && now.duration_since(at) < Duration::from_millis(350)
+                );
+                self.online_last_click = Some((index, now));
+                self.online_selected = self
+                    .online_results
+                    .get(index)
+                    .map(|_| Some(index))
+                    .unwrap_or(None);
+                if double_click && self.online_selected == Some(index) {
+                    self.online_prepare(online::OnlinePrepareIntent::Play, index)
+                } else {
+                    Task::none()
+                }
             }
             Message::OnlinePlaySelected(index) => {
                 self.online_selected = self.online_results.get(index).map(|_| index);
@@ -5758,6 +5789,7 @@ impl AppState {
                 self.online_results = tracks;
                 self.online_collections.clear();
                 self.online_continuation = None;
+                self.online_last_click = None;
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
@@ -5775,6 +5807,7 @@ impl AppState {
                 self.online_mode = online::OnlineMode::Collection;
                 self.online_active_collection = Some("Imported".into());
                 self.online_results = tracks;
+                self.online_last_click = None;
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
@@ -5787,13 +5820,16 @@ impl AppState {
                 self.online_mode = online::OnlineMode::History;
                 self.online_results = self.online_history.clone();
                 self.online_collections.clear();
+                self.online_last_click = None;
+                self.show_webby_panel();
                 self.online_selected = if self.online_results.is_empty() {
                     None
                 } else {
                     Some(0)
                 };
                 self.online_active_collection = Some("History".into());
-                self.online_status = format!("{} online track(s) in history", self.online_results.len());
+                self.online_status =
+                    format!("{} Webby track(s) in history", self.online_results.len());
                 Task::none()
             }
             Message::OnlineClear => {
@@ -5802,6 +5838,7 @@ impl AppState {
                 self.online_results.clear();
                 self.online_collections.clear();
                 self.online_continuation = None;
+                self.online_last_click = None;
                 self.online_selected = None;
                 self.online_active_collection = None;
                 self.online_mode = online::OnlineMode::Search;
@@ -5858,11 +5895,11 @@ impl AppState {
                         self.push_toast("Added to queue", first.title.as_str(), ToastKind::Info);
                     }
                     online::OnlinePrepareIntent::Save => {
-                        crate::db::create_playlist("Online".into());
+                        crate::db::create_playlist("Webby".into());
                         for track in &tracks {
-                            crate::db::add_to_playlist("Online".into(), track.path.clone());
+                            crate::db::add_to_playlist("Webby".into(), track.path.clone());
                         }
-                        self.push_toast("Saved to Online", first.title.as_str(), ToastKind::Info);
+                        self.push_toast("Saved to Webby", first.title.as_str(), ToastKind::Info);
                     }
                 }
                 self.record_online_history(&source);
@@ -5897,7 +5934,11 @@ impl AppState {
                 match result {
                     Ok(path) => {
                         self.online_status = format!("Saved to {}", path.display());
-                        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        let name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
                         self.push_toast("Download complete", name.as_str(), ToastKind::Info);
                     }
                     Err(error) => {
@@ -6407,8 +6448,8 @@ impl AppState {
                         .online_search_limit
                         .trim()
                         .parse()
-                        .unwrap_or(25)
-                        .clamp(1, 50);
+                        .unwrap_or(200)
+                        .clamp(1, 200);
                     cfg.online_download_dir = state.online_download_dir.trim().to_string();
                     if cfg.online_download_dir.is_empty() {
                         cfg.online_download_dir = "~/Music/Online".into();
@@ -7559,8 +7600,7 @@ impl AppState {
         }
 
         if self.lyrics_expanded {
-            view_stack =
-                view_stack.push(crate::ui::views::player::lyrics_expanded_view(self));
+            view_stack = view_stack.push(crate::ui::views::player::lyrics_expanded_view(self));
         }
 
         // Period breakdown popup overlay
@@ -8487,9 +8527,7 @@ impl AppState {
                 iced::Event::Window(iced::window::Event::Resized(size)) => Some(
                     Message::WindowResized(size.width as f32, size.height as f32),
                 ),
-                iced::Event::Window(iced::window::Event::Closed) => {
-                    Some(Message::WindowClosed)
-                }
+                iced::Event::Window(iced::window::Event::Closed) => Some(Message::WindowClosed),
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     Some(Message::GlobalCursorMoved(position))
                 }
@@ -8919,19 +8957,19 @@ pub fn run(background: bool) -> iced::Result {
     // hidden start is a process with *no* window at all. `--background` skips
     // the window; the bar's album art asks for one later over `show`.
     iced::daemon("Omatunes", AppState::update, view_for_window)
-    .subscription(AppState::subscription)
-    .font(include_bytes!(
-        "../../assets/JetBrainsMonoNerdFontMono-Regular.ttf"
-    ))
-    .font(include_bytes!("../../assets/NotoSansArabic-Regular.ttf"))
-    .font(include_bytes!("../../assets/NotoSansArabic-Bold.ttf"))
-    .default_font(iced::Font {
-        family: iced::font::Family::Name("JetBrainsMono Nerd Font Mono"),
-        weight: iced::font::Weight::Normal,
-        stretch: iced::font::Stretch::Normal,
-        style: iced::font::Style::Normal,
-    })
-    .theme(|state: &AppState, _window| state.iced_theme.clone())
-    .scale_factor(|state: &AppState, _window| state.font_scale as f64)
-    .run_with(move || AppState::new(background))
+        .subscription(AppState::subscription)
+        .font(include_bytes!(
+            "../../assets/JetBrainsMonoNerdFontMono-Regular.ttf"
+        ))
+        .font(include_bytes!("../../assets/NotoSansArabic-Regular.ttf"))
+        .font(include_bytes!("../../assets/NotoSansArabic-Bold.ttf"))
+        .default_font(iced::Font {
+            family: iced::font::Family::Name("JetBrainsMono Nerd Font Mono"),
+            weight: iced::font::Weight::Normal,
+            stretch: iced::font::Stretch::Normal,
+            style: iced::font::Style::Normal,
+        })
+        .theme(|state: &AppState, _window| state.iced_theme.clone())
+        .scale_factor(|state: &AppState, _window| state.font_scale as f64)
+        .run_with(move || AppState::new(background))
 }

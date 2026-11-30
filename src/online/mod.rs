@@ -290,7 +290,11 @@ fn context() -> Value {
 }
 
 fn post(path: &str, body: Value) -> Result<Value, String> {
-    let url = format!("{YT_BASE}/{path}?prettyPrint=false");
+    let url = if path.contains('?') {
+        format!("{YT_BASE}/{path}")
+    } else {
+        format!("{YT_BASE}/{path}?prettyPrint=false")
+    };
     let response = agent()
         .post(&url)
         .set("Content-Type", "application/json")
@@ -314,18 +318,98 @@ pub fn search(
     if query.is_empty() {
         return Ok(SearchPage::default());
     }
-    let response = post(
-        "search",
-        json!({ "query": query, "params": kind.filter(), "context": context() }),
-    )?;
-    let mut page = parse_search_response(&response, kind);
-    if page.tracks.is_empty() && page.collections.is_empty() && kind == SearchKind::Songs {
-        page.tracks = yt_dlp_search(query, settings.search_limit, settings)?;
+    let limit = settings.search_limit.max(1);
+    let mut page = SearchPage::default();
+    let mut seen_tokens = HashSet::new();
+    let mut token: Option<String> = None;
+    let mut first_error: Option<String> = None;
+
+    // Follow YouTube Music continuation pages until the configured cap is hit.
+    // A later page failing is not fatal; keep whatever was already collected.
+    loop {
+        let (body, path) = if let Some(ref tok) = token {
+            (
+                json!({ "context": context() }),
+                format!("search?prettyPrint=false&ctoken={tok}&continuation={tok}"),
+            )
+        } else {
+            (
+                json!({ "query": query, "params": kind.filter(), "context": context() }),
+                "search?prettyPrint=false".to_string(),
+            )
+        };
+        let response = match post(&path, body) {
+            Ok(response) => response,
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                break;
+            }
+        };
+        let chunk = parse_search_response(&response, kind);
+        for track in chunk.tracks {
+            if page.tracks.len() >= limit {
+                break;
+            }
+            if !page.tracks.iter().any(|t| t.video_id == track.video_id) {
+                page.tracks.push(track);
+            }
+        }
+        for collection in chunk.collections {
+            if page.collections.len() >= limit {
+                break;
+            }
+            if !page
+                .collections
+                .iter()
+                .any(|c| c.browse_id == collection.browse_id)
+            {
+                page.collections.push(collection);
+            }
+        }
+        match chunk.continuation {
+            Some(next) if seen_tokens.insert(next.clone()) => token = Some(next),
+            _ => {
+                token = None;
+                break;
+            }
+        }
+        let enough = match kind {
+            SearchKind::Songs => page.tracks.len() >= limit,
+            _ => page.collections.len() >= limit,
+        };
+        if enough {
+            break;
+        }
+    }
+
+    // Keep the next page so "More" can go past the automatic cap.
+    page.continuation = token;
+
+    if kind == SearchKind::Songs {
+        // YouTube's own search result list often contains videos the Music
+        // endpoint omits. Merge both sources instead of treating yt-dlp as a
+        // last-resort fallback only.
+        let youtube = match yt_dlp_search(query, limit, settings) {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                if page.tracks.is_empty() {
+                    return Err(error);
+                }
+                Vec::new()
+            }
+        };
+        page.tracks = merge_results(page.tracks, youtube, limit);
+    }
+
+    if page.tracks.is_empty() && page.collections.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "No results found".into()));
     }
     Ok(page)
 }
 
-pub fn search_more(token: &str, kind: SearchKind) -> Result<SearchPage, String> {
+pub fn search_more(token: &str, kind: SearchKind, limit: usize) -> Result<SearchPage, String> {
     if token.is_empty() {
         return Ok(SearchPage::default());
     }
@@ -342,8 +426,38 @@ pub fn search_more(token: &str, kind: SearchKind) -> Result<SearchPage, String> 
         .into_json::<Value>()
         .map_err(|e| format!("YouTube continuation returned bad JSON: {e}"))?;
     let mut page = parse_search_response(&response, kind);
-    page.continuation = None;
+    page.tracks.truncate(limit.max(1));
+    page.collections.truncate(limit.max(1));
     Ok(page)
+}
+
+/// Interleave two result lists so both providers stay visible, drop duplicate
+/// video ids, and stop at the caller's cap.
+fn merge_results(
+    first: Vec<OnlineResult>,
+    second: Vec<OnlineResult>,
+    limit: usize,
+) -> Vec<OnlineResult> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    let mut first = first.into_iter().peekable();
+    let mut second = second.into_iter().peekable();
+    while merged.len() < limit && (first.peek().is_some() || second.peek().is_some()) {
+        if let Some(track) = first.next() {
+            if seen.insert(track.video_id.clone()) {
+                merged.push(track);
+            }
+        }
+        if merged.len() >= limit {
+            break;
+        }
+        if let Some(track) = second.next() {
+            if seen.insert(track.video_id.clone()) {
+                merged.push(track);
+            }
+        }
+    }
+    merged
 }
 
 pub fn browse(browse_id: &str) -> Result<Vec<OnlineResult>, String> {
@@ -1238,6 +1352,30 @@ mod tests {
         assert_eq!(tracks[0].video_id, "dQw4w9WgXcQ");
         assert_eq!(tracks[0].artist, "Rick");
         assert_eq!(tracks[0].duration, Duration::from_secs(211));
+    }
+
+    fn result(id: &str) -> OnlineResult {
+        OnlineResult {
+            video_id: id.into(),
+            title: id.into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration: Duration::from_secs(1),
+            thumbnail: String::new(),
+            browse_id: None,
+            source_url: watch_url(id),
+        }
+    }
+
+    #[test]
+    fn merge_results_interleaves_sources_and_drops_duplicates() {
+        let merged = merge_results(
+            vec![result("aaaaaaaaaaa"), result("bbbbbbbbbbb")],
+            vec![result("ccccccccccc"), result("aaaaaaaaaaa")],
+            3,
+        );
+        let ids: Vec<_> = merged.iter().map(|r| r.video_id.as_str()).collect();
+        assert_eq!(ids, ["aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"]);
     }
 
     #[test]

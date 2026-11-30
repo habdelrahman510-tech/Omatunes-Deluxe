@@ -146,7 +146,7 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
         ),
         tab_button(
             crate::ui::icons::ICON_GLOBE,
-            "Online",
+            "Webby",
             SettingsTab::Online,
             state.selected_tab == SettingsTab::Online
         ),
@@ -1267,8 +1267,8 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
                     .on_input(Message::SettingsOnlineFormatChanged)
                     .padding(8)
                     .width(Length::Fill),
-                field_label("Fallback search results (1-50)"),
-                text_input("25", &state.online_search_limit)
+                field_label("Webby search results (1-200)"),
+                text_input("200", &state.online_search_limit)
                     .on_input(Message::SettingsOnlineSearchLimitChanged)
                     .padding(8)
                     .width(Length::Fill),

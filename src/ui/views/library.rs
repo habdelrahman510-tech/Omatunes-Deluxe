@@ -13,47 +13,46 @@ use crate::ui::theme;
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let sidebar = folder_sidebar(state);
-    let main_content: Element<'_, Message> =
-        if state.view_mode == ViewMode::Online {
-            crate::ui::views::online::view(state, false)
-        } else if let Some(ref builder_state) = state.smart_playlist_builder {
-            let mut unique_artists: Vec<String> =
-                state.all_tracks.iter().map(|t| t.artist.clone()).collect();
-            unique_artists.sort();
-            unique_artists.dedup();
+    let main_content: Element<'_, Message> = if state.view_mode == ViewMode::Online {
+        crate::ui::views::online::view(state, false)
+    } else if let Some(ref builder_state) = state.smart_playlist_builder {
+        let mut unique_artists: Vec<String> =
+            state.all_tracks.iter().map(|t| t.artist.clone()).collect();
+        unique_artists.sort();
+        unique_artists.dedup();
 
-            let mut unique_albums: Vec<String> =
-                state.all_tracks.iter().map(|t| t.album.clone()).collect();
-            unique_albums.sort();
-            unique_albums.dedup();
+        let mut unique_albums: Vec<String> =
+            state.all_tracks.iter().map(|t| t.album.clone()).collect();
+        unique_albums.sort();
+        unique_albums.dedup();
 
-            let mut unique_genres: Vec<String> = state
-                .all_tracks
-                .iter()
-                .flat_map(|t| {
-                    if t.genre.contains("; ") {
-                        t.genre
-                            .split("; ")
-                            .map(|g| g.trim().to_string())
-                            .collect::<Vec<_>>()
-                    } else {
-                        vec![t.genre.clone()]
-                    }
-                })
-                .filter(|s| !s.trim().is_empty())
-                .collect();
-            unique_genres.sort();
-            unique_genres.dedup();
+        let mut unique_genres: Vec<String> = state
+            .all_tracks
+            .iter()
+            .flat_map(|t| {
+                if t.genre.contains("; ") {
+                    t.genre
+                        .split("; ")
+                        .map(|g| g.trim().to_string())
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![t.genre.clone()]
+                }
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        unique_genres.sort();
+        unique_genres.dedup();
 
-            crate::ui::components::smart_playlist_builder::view(
-                builder_state,
-                &unique_artists,
-                &unique_albums,
-                &unique_genres,
-            )
-        } else {
-            track_list_view(state)
-        };
+        crate::ui::components::smart_playlist_builder::view(
+            builder_state,
+            &unique_artists,
+            &unique_albums,
+            &unique_genres,
+        )
+    } else {
+        track_list_view(state)
+    };
 
     let drag_handle = mouse_area(
         container(
@@ -186,7 +185,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Online gets its own full-width stand below the library filters instead
+    // Webby gets its own full-width stand below the library filters instead
     // of squeezing a fourth icon into the row.
     let online_active = state.view_mode == ViewMode::Online && state.selected_playlist.is_none();
     let online_tab = button(
@@ -200,7 +199,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
                     theme::subtext()
                 }),
             Space::with_width(8),
-            text("Online")
+            text("Webby")
                 .font(crate::ui::icons::UI_FONT_BOLD)
                 .size(12)
                 .color(if online_active {
@@ -255,7 +254,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
         ViewMode::Artists | ViewMode::NowPlaying => "Search Artists...",
         ViewMode::Albums => "Search Albums...",
         ViewMode::Genres => "Search Genres...",
-        ViewMode::Online => "Search Online...",
+        ViewMode::Online => "Search Webby...",
     };
 
     let sidebar_search_clear_btn: Element<'_, Message> = if !state.sidebar_search.is_empty() {
@@ -670,7 +669,7 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
                             .size(13)
                             .color(theme::accent()),
                         Space::with_width(6),
-                        text("Online Search")
+                        text("Webby")
                             .color(theme::accent())
                             .size(13)
                             .font(crate::ui::icons::UI_FONT_BOLD),
@@ -685,16 +684,12 @@ fn folder_sidebar(state: &AppState) -> Element<'_, Message> {
             );
             for result in state.online_history.iter().take(30) {
                 list_items.push(
-                    button(
-                        text(result.title.clone())
-                            .size(12)
-                            .color(theme::subtext()),
-                    )
-                    .on_press(Message::OnlineHistory)
-                    .style(iced::widget::button::text)
-                    .width(Length::Fill)
-                    .padding([5, 12])
-                    .into(),
+                    button(text(result.title.clone()).size(12).color(theme::subtext()))
+                        .on_press(Message::OnlineHistory)
+                        .style(iced::widget::button::text)
+                        .width(Length::Fill)
+                        .padding([5, 12])
+                        .into(),
                 );
             }
             column(list_items).spacing(2).into()
@@ -2276,7 +2271,7 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
             }),
     );
 
-    // Online floating button, immediately beside Settings on the lower right.
+    // Webby floating button, immediately beside Settings on the lower right.
     let online_float_btn = button(
         container(
             text(crate::ui::icons::ICON_GLOBE)
@@ -2315,7 +2310,7 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
 
     let online_float_tip = tooltip(
         online_float_btn,
-        "Online",
+        "Webby",
         iced::widget::tooltip::Position::Top,
     )
     .gap(4.0)
