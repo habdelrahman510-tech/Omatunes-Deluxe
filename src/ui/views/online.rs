@@ -2,7 +2,6 @@ use iced::widget::{button, column, container, row, scrollable, text_input, Space
 use iced::{Alignment, Element, Length};
 
 use crate::app::{AppState, Message};
-use crate::online::SearchKind;
 use crate::ui::theme;
 use crate::ui::txt::text;
 
@@ -149,36 +148,20 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
                 .font(crate::ui::icons::NERD_FONT_MONO)
                 .size(if compact { 16 } else { 22 })
                 .color(theme::accent()),
-            text(if compact {
-                "Online"
-            } else {
-                "Online · YouTube Music"
-            })
-            .size(if compact { 14 } else { 22 })
-            .font(crate::ui::icons::UI_FONT_BOLD)
-            .color(theme::text()),
+            text("Webby")
+                .size(if compact { 14 } else { 22 })
+                .font(crate::ui::icons::UI_FONT_BOLD)
+                .color(theme::text()),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        text(if state.online_busy {
-            state.online_status.clone()
-        } else {
-            format!(
-                "{} · {}",
-                state.online_status,
-                if state.online_kind == SearchKind::Songs && !state.online_results.is_empty() {
-                    "no sign-in required"
-                } else {
-                    "public material only"
-                }
-            )
-        },)
-        .size(if compact { 11 } else { 12 })
-        .color(if state.online_busy {
-            theme::accent()
-        } else {
-            theme::subtext()
-        }),
+        text(state.online_status.clone())
+            .size(if compact { 11 } else { 12 })
+            .color(if state.online_busy {
+                theme::accent()
+            } else {
+                theme::subtext()
+            }),
     ]
     .spacing(4);
 

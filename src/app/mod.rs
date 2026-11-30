@@ -1184,7 +1184,7 @@ impl AppState {
             online_selected: None,
             online_continuation: None,
             online_active_collection: None,
-            online_status: "Search YouTube Music without signing in.".into(),
+            online_status: "Search for music.".into(),
             online_busy: false,
             online_token: 0,
             dragging_queue_index: None,

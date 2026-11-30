@@ -223,7 +223,7 @@ Two shortcuts in the tag editor save you a trip to the browser's address bar:
 
 ## Anonymous Online Music
 
-Omatunes has a dedicated **Online** tab on a full-width stand under the left navigation, plus a second shortcut at the lower right beside Settings. It uses YouTube Music's public web search/browse endpoints and `yt-dlp` to find and cache audio; it never asks for an account, imports browser cookies, stores credentials, or touches private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
+Omatunes has a dedicated **Online** tab on a full-width stand under the left navigation, plus a second shortcut at the lower right beside Settings. Webby uses public web search/browse endpoints and `yt-dlp` to find and cache audio; it does not import browser cookies, store credentials, or touch private/authenticated media. Only public, authorized material is in scope. DRM circumvention and bot-check bypasses are deliberately not implemented.
 
 ### Searching and browsing
 

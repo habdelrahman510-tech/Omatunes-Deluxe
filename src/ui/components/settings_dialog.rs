@@ -1250,15 +1250,13 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
 
         SettingsTab::Online => {
             let panel = column![
-                text("Anonymous online music")
+                text("Webby")
                     .size(18)
                     .font(UI_FONT_BOLD)
                     .color(theme::accent()),
-                text(
-                    "No account, browser cookies or sign-in. Public/authorized material only; audio is cached locally before playback."
-                )
-                .size(12)
-                .color(theme::subtext()),
+                text("Public/authorized material only; audio is cached locally before playback.")
+                    .size(12)
+                    .color(theme::subtext()),
                 field_label("yt-dlp executable"),
                 text_input("yt-dlp", &state.ytdlp_path)
                     .on_input(Message::SettingsYtdlpPathChanged)

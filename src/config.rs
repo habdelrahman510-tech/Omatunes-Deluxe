@@ -381,7 +381,7 @@ theme_source = "System"
 # Theme preset (used when theme_source = "Preset")
 theme_preset = "Nord"
 
-# Anonymous online music (no account, cookies or sign-in).
+# Webby online music (public/authorized material only).
 # ytdlp_path = "yt-dlp"
 # online_audio_format = "bestaudio/best"
 # online_search_limit = 25

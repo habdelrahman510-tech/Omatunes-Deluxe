@@ -18,6 +18,7 @@ credited in [README.md](README.md).
 
 - Online now sits on a full-width stand below the left navigation, with a second shortcut on the lower right beside Settings; it no longer appears in the right panel's tab strip.
 - Online artwork prefers the largest advertised YouTube Music thumbnail, then compares real JPEG dimensions across every public variant instead of accepting the first tiny image or a missing-image placeholder.
+- The Online view is now branded **Webby**; its sign-in reassurance tagline and duplicate status/settings wording were removed.
 
 ### Scope
 

@@ -79,7 +79,7 @@ impl AppState {
     pub(super) fn online_search(&mut self) -> Task<Message> {
         let query = self.online_query.trim().to_string();
         if query.is_empty() {
-            self.online_status = "Type something to search YouTube Music.".into();
+            self.online_status = "Type something to search.".into();
             return Task::none();
         }
         let token = self.online_token.wrapping_add(1);
