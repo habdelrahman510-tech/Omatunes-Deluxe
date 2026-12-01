@@ -254,13 +254,27 @@ impl Config {
     }
 
     pub fn online_settings(&self) -> crate::online::OnlineSettings {
+        // Downloads must land inside a scanned music root, otherwise they
+        // cannot behave like ordinary library tracks. A custom directory
+        // outside every root falls back to `<first music root>/Online`.
+        let configured = expand_tilde(&self.online_download_dir);
+        let roots = self.music_paths();
+        let download_dir = if roots.iter().any(|root| configured.starts_with(root)) {
+            configured
+        } else {
+            roots
+                .first()
+                .cloned()
+                .unwrap_or_else(|| expand_tilde("~/Music"))
+                .join("Online")
+        };
         crate::online::OnlineSettings {
             ytdlp_path: expand_tilde(self.ytdlp_path.trim())
                 .to_string_lossy()
                 .to_string(),
             format: self.online_audio_format.clone(),
             search_limit: self.online_search_limit.clamp(1, 200),
-            download_dir: expand_tilde(&self.online_download_dir),
+            download_dir,
             cache_files: self.online_cache_files.clamp(5, 500),
         }
     }

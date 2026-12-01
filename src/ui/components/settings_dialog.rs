@@ -1272,7 +1272,7 @@ pub fn view<'a>(state: &'a SettingsState) -> Element<'a, Message> {
                     .on_input(Message::SettingsOnlineSearchLimitChanged)
                     .padding(8)
                     .width(Length::Fill),
-                field_label("Download directory"),
+                field_label("Download directory (inside a music folder)"),
                 text_input("~/Music/Online", &state.online_download_dir)
                     .on_input(Message::SettingsOnlineDownloadDirChanged)
                     .padding(8)

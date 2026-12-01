@@ -477,7 +477,7 @@ pub enum Message {
     },
     OnlineDownloadFinished {
         token: u64,
-        result: Result<PathBuf, String>,
+        result: Result<crate::online::DownloadedTrack, String>,
     },
 
     // Equalizer
@@ -793,6 +793,9 @@ pub struct AppState {
     pending_next_token: u64,
     pending_next_anchor: Option<Track>,
     pub queue: Vec<Track>,
+    /// Queue order captured before shuffle so turning shuffle off restores the
+    /// user's actual queue (including Webby tracks) instead of the whole library.
+    unshuffled_queue: Vec<Track>,
     pub position: Duration,
     pub duration: Duration,
     pub volume: f32,
@@ -1133,6 +1136,7 @@ impl AppState {
             pending_next_token: 0,
             pending_next_anchor: None,
             queue: Vec::new(),
+            unshuffled_queue: Vec::new(),
             position: Duration::ZERO,
             duration: Duration::ZERO,
             volume: cfg.volume.clamp(0.0, 1.0),
@@ -1826,6 +1830,7 @@ impl AppState {
                 self.send_mpris(MprisUpdate::Shuffle(self.shuffle));
                 if self.shuffle && !self.queue.is_empty() {
                     // Shuffling queue in-place, keeping the current track at index 0
+                    self.unshuffled_queue = self.queue.clone();
                     use rand::seq::SliceRandom;
                     let mut rng = rand::thread_rng();
                     let current_track_id = self.current_track.as_ref().map(|t| t.id);
@@ -1846,8 +1851,25 @@ impl AppState {
                         db.last_queue_paths = queue_paths;
                     });
                 } else if !self.shuffle && !self.queue.is_empty() {
-                    // Restore original order from filtered tracks
-                    self.queue = (*self.tracks).clone();
+                    // Restore the order captured before shuffling, keeping any
+                    // tracks added while shuffle was on at the end. The library
+                    // list is deliberately not a substitute for the real queue.
+                    let mut restored = Vec::new();
+                    for track in &self.unshuffled_queue {
+                        if self.queue.iter().any(|t| t.id == track.id) {
+                            restored.push(track.clone());
+                        }
+                    }
+                    for track in &self.queue {
+                        if !restored.iter().any(|t| t.id == track.id) {
+                            restored.push(track.clone());
+                        }
+                    }
+                    self.queue = if restored.is_empty() {
+                        self.queue.clone()
+                    } else {
+                        restored
+                    };
                     let queue_paths: Vec<PathBuf> =
                         self.queue.iter().map(|t| t.path.clone()).collect();
                     crate::db::write(|db| {
@@ -2641,16 +2663,16 @@ impl AppState {
                     .map(|t| t.path == track.path)
                     .unwrap_or(false)
                     && !matches!(self.playback_state, crate::audio::PlaybackState::Stopped);
-                if is_playing {
+                if online::is_cache_path(&track.path) {
+                    // Streaming cache is temporary; db.json is the only store.
+                } else if is_playing {
                     // Defer until safe: TrackEnded/advance/Stop/Seek/exit
                     crate::library::pending::queue(track.path.clone(), liked);
-                } else {
-                    if let Err(e) =
-                        crate::library::scanner::write_like_status_atomic(&track.path, liked)
-                    {
-                        eprintln!("Failed to write like status to file: {e}");
-                        crate::library::pending::queue(track.path.clone(), liked);
-                    }
+                } else if let Err(e) =
+                    crate::library::scanner::write_like_status_atomic(&track.path, liked)
+                {
+                    eprintln!("Failed to write like status to file: {e}");
+                    crate::library::pending::queue(track.path.clone(), liked);
                 }
                 Task::none()
             }
@@ -5955,6 +5977,8 @@ impl AppState {
                 Task::none()
             }
             Message::OnlineClear => {
+                self.clear_online_history();
+                let cleared_history = self.online_status == "Webby history cleared.";
                 self.online_query.clear();
                 self.online_import_query.clear();
                 self.online_results.clear();
@@ -5965,7 +5989,11 @@ impl AppState {
                 self.online_selected = None;
                 self.online_active_collection = None;
                 self.online_mode = online::OnlineMode::Search;
-                self.online_status = "Ready.".into();
+                self.online_status = if cleared_history {
+                    "Webby history cleared.".into()
+                } else {
+                    "Ready.".into()
+                };
                 Task::none()
             }
             Message::OnlinePrepareFinished {
@@ -6056,22 +6084,32 @@ impl AppState {
                     return Task::none();
                 }
                 self.online_busy = false;
+                let mut tasks = Vec::new();
                 match result {
-                    Ok(path) => {
-                        self.online_status = format!("Saved to {}", path.display());
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        self.push_toast("Download complete", name.as_str(), ToastKind::Info);
+                    Ok(downloaded) => {
+                        self.online_status = format!("Saved to {}", downloaded.path.display());
+                        let label = if downloaded.artist.is_empty() {
+                            downloaded.title.clone()
+                        } else if downloaded.album.is_empty() || downloaded.album == "Webby" {
+                            format!("{} — {}", downloaded.artist, downloaded.title)
+                        } else {
+                            format!(
+                                "{} — {} ({})",
+                                downloaded.artist, downloaded.title, downloaded.album
+                            )
+                        };
+                        self.push_toast("Download complete", &label, ToastKind::Info);
+                        // The file now behaves like any other library track:
+                        // scan it so like, shuffle, queue, MPRIS and the tag
+                        // editor all see the same audio file.
+                        tasks.push(Task::done(Message::RescanLibrary));
                     }
                     Err(error) => {
                         self.online_status = error.clone();
-                        self.push_toast("Download failed", error.as_str(), ToastKind::Info);
+                        self.push_toast("Download failed", error.as_str(), ToastKind::ThemeError);
                     }
                 }
-                Task::none()
+                Task::batch(tasks)
             }
 
             Message::EqToggled(enabled) => {

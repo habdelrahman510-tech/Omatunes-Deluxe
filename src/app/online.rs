@@ -23,14 +23,14 @@ pub(super) fn is_current_token(token: u64, current: u64) -> bool {
 /// A Webby cache path is playable only when the download finished. A leftover
 /// `.part` file is deliberately ignored; the audio engine cannot decode it.
 pub(super) fn audio_file_ready(path: &std::path::Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    path.is_file()
-        && path.extension().is_some()
-        && !name.ends_with(".part")
-        && !name.ends_with(".ytdl")
-        && std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+    provider::audio_file_ready(path)
+}
+
+/// Webby's streaming cache is not part of the music library. Writing xLIKE
+/// tags into those temporary files is pointless and can disturb a playing
+/// file, so likes for them live only in Omatunes' db.
+pub(super) fn is_cache_path(path: &std::path::Path) -> bool {
+    path.starts_with(provider::cache_dir())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,11 @@ fn load_store() -> OnlineStore {
         .ok()
         .and_then(|text| serde_json::from_str::<OnlineStore>(&text).ok())
         .unwrap_or_default()
+}
+
+fn reconcile_webby_like(mut track: Track) -> Track {
+    track.liked = crate::db::get(|db| db.liked.get(&track.path).copied().unwrap_or(track.liked));
+    track
 }
 
 fn save_store(store: &OnlineStore) {
@@ -107,6 +112,7 @@ impl AppState {
         self.online_tracks = store
             .tracks
             .into_iter()
+            .map(reconcile_webby_like)
             .filter(|track| audio_file_ready(&track.path))
             .collect();
         if self.online_tracks.is_empty() {
@@ -119,12 +125,12 @@ impl AppState {
                 if !audio_file_ready(&path) {
                     continue;
                 }
-                self.online_tracks.push(online_track(
+                self.online_tracks.push(reconcile_webby_like(online_track(
                     result,
                     path,
                     None,
                     &provider::Lyrics::default(),
-                ));
+                )));
             }
             store.tracks = self.online_tracks.clone();
             save_store(&store);
@@ -140,9 +146,9 @@ impl AppState {
                 continue;
             }
             if !store.tracks.iter().any(|t| t.path == track.path) {
-                let mut stored = track.clone();
-                // Covers are re-read from the cached file at restore time;
-                // recording the bytes here would bloat online.json for no gain.
+                let mut stored = reconcile_webby_like(track.clone());
+                // Covers are re-read from the per-track sidecar written by
+                // prepare_results; recording bytes here would bloat online.json.
                 stored.cover_data = None;
                 store.tracks.push(stored);
             }
@@ -170,6 +176,17 @@ impl AppState {
         let mut store = load_store();
         store.history = self.online_history.clone();
         save_store(&store);
+    }
+
+    pub(super) fn clear_online_history(&mut self) {
+        self.online_history.clear();
+        let mut store = load_store();
+        store.history.clear();
+        save_store(&store);
+        if self.online_mode == OnlineMode::History {
+            self.online_results.clear();
+            self.online_status = "Webby history cleared.".into();
+        }
     }
 
     pub(super) fn online_search(&mut self) -> Task<Message> {
@@ -429,11 +446,9 @@ impl AppState {
         let settings = crate::config::get().online_settings();
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    provider::download_audio(&result.video_id, &settings.download_dir, &settings)
-                })
-                .await
-                .unwrap_or_else(|e| Err(format!("Download task failed: {e}")))
+                tokio::task::spawn_blocking(move || provider::download_track(&result, &settings))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Download task failed: {e}")))
             },
             move |result| Message::OnlineDownloadFinished { token, result },
         )
@@ -455,12 +470,16 @@ fn prepare_results(
     for (position, result) in results.into_iter().enumerate() {
         let path = provider::cached_audio(&result.video_id)
             .unwrap_or_else(|| provider::cache_path(&result.video_id));
-        if !path.is_file() {
+        if !provider::audio_file_ready(&path) {
             provider::download_audio(&result.video_id, &provider::cache_dir(), settings)?;
         }
         let path = provider::cached_audio(&result.video_id).unwrap_or(path);
         let cover = if position == 0 {
-            provider::fetch_thumbnail(&result)
+            let cover = provider::fetch_thumbnail(&result);
+            if let Some(bytes) = &cover {
+                write_cache_cover(&path, bytes);
+            }
+            cover
         } else {
             None
         };
@@ -476,6 +495,17 @@ fn prepare_results(
         .cloned()
         .ok_or_else(|| "No track prepared".to_string())?;
     Ok((source, first, prepared))
+}
+
+/// Keep a copy of the artwork beside the cached audio. Startup restores the
+/// Webby track from `online.json` without cover bytes, and `load_cover()` now
+/// checks per-track sidecars before album-wide ones.
+fn write_cache_cover(path: &std::path::Path, bytes: &[u8]) {
+    let sidecar = path.with_extension("jpg");
+    let tmp = sidecar.with_extension("jpg.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &sidecar);
+    }
 }
 
 pub(super) fn online_track(
@@ -504,25 +534,8 @@ pub(super) fn online_track(
         play_count: 0,
         liked: false,
         date_played: Some(chrono::Utc::now().to_rfc3339()),
-        lyrics: lyrics_to_text(lyrics),
+        lyrics: provider::lyrics_to_lrc(lyrics),
     }
-}
-
-fn lyrics_to_text(lyrics: &provider::Lyrics) -> String {
-    lyrics
-        .lines
-        .iter()
-        .map(|(at, line)| {
-            let secs = at.as_secs_f64();
-            format!(
-                "[{:02}:{:05.2}] {}",
-                (secs / 60.0) as u64,
-                secs % 60.0,
-                line
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]

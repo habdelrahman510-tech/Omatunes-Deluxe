@@ -356,9 +356,6 @@ fn launcher(state: &AppState) -> Element<'_, Message> {
             Message::SelectViewMode(ViewMode::Online),
             true
         ),
-        text("↑/↓ moves · Enter or double-click plays · ⋮ for actions")
-            .size(10)
-            .color(theme::overlay0()),
     ]
     .spacing(8)
     .padding([10, 10]);

@@ -238,7 +238,7 @@ Webby is the large main play area. Its launcher lives in the far-right panel, wi
 
 ### Playing, queueing, saving and downloading
 
-Single-click selects a result; **double-click plays it**, as does **Enter** on the highlighted row. Every other action lives in that row's **⋮** menu; there is no action footer. Omatunes' local audio engine only plays files, so Webby audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Webby` user playlist. **↓ Download** places a lasting copy in the configured download directory, default `~/Music/Online`. Artwork uses the largest thumbnail YouTube Music advertises, with high-resolution YouTube variants tried before the small fallback; synced lyrics are looked up from LRCLIB when available.
+Single-click selects a result; **double-click plays it**, as does **Enter** on the highlighted row. Every other action lives in that row's **⋮** menu; there is no action footer. Omatunes' local audio engine only plays files, so Webby audio is downloaded into `~/.cache/omatunes/online/youtube` first; the same cached file is used for preload, MPRIS metadata, artwork and lyrics. **Save** adds the prepared track to the `Webby` user playlist. **↓ Download** writes a lasting, fully tagged copy into the configured download directory, default `~/Music/Online`. It must sit inside a configured music folder; otherwise Omatunes falls back to `<first music folder>/Online`. The file gets a safe `Artist - Title [video-id]` name, embedded front-cover artwork, embedded synced or plain lyrics, and Webby genre/album tags; a matching per-track image is dropped beside it for file managers. Audio is normalised to M4A so tags and artwork can be written reliably; older raw WebM downloads are converted when downloaded again. The library is rescanned immediately, so the download appears as an ordinary local track for **shuffle**, **like**, play counts, queue, MPRIS and the tag editor. Artwork uses the largest thumbnail YouTube Music advertises, with high-resolution YouTube variants tried before the small fallback; synced lyrics are looked up from LRCLIB when available.
 
 History and prepared Webby tracks are stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. That prepared-track record lets Omatunes restore the last Webby track and queue after a restart without treating the streaming cache as part of the music library. A missing or half-finished cache file is skipped quietly instead of being sent to the audio engine. The streaming cache is capped by **Settings → Webby → Streaming cache files**; it keeps the newest files and the current/queued Webby tracks, pruning the rest after a successful cache download.
 
@@ -251,7 +251,7 @@ History and prepared Webby tracks are stored Omatunes-natively in `~/.config/oma
 | `yt-dlp executable` | Name or absolute path of `yt-dlp` |
 | `Audio format selector` | `yt-dlp -f` selector, default `bestaudio/best` |
 | `Webby search results` | Automatic result cap for YouTube Music + YouTube results (1–200) |
-| `Download directory` | Destination for **↓ Download** |
+| `Download directory (inside a music folder)` | Destination for **↓ Download**; must be inside a configured music root |
 | `Streaming cache files` | Maximum number of cached audio files |
 | `Artist pages: popular songs first` | Adds a public song search after browsing an artist page |
 

@@ -516,6 +516,15 @@ fn read_tags(path: &Path) -> Result<TrackInfo> {
 
 fn cover_from_folder(path: &Path) -> Option<Vec<u8>> {
     let dir = path.parent()?;
+    // A per-track sidecar wins over an album-wide cover: Webby downloads and
+    // extracted artwork use `<audio stem>.jpg`, while albums keep cover.jpg.
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        for ext in ["jpg", "jpeg", "png", "webp"] {
+            if let Ok(data) = std::fs::read(dir.join(format!("{stem}.{ext}"))) {
+                return Some(data);
+            }
+        }
+    }
     for name in COVER_FILENAMES {
         if let Ok(data) = std::fs::read(dir.join(name)) {
             return Some(data);
@@ -632,7 +641,7 @@ pub fn write_tags(
             };
             let picture = lofty::picture::Picture::new_unchecked(
                 lofty::picture::PictureType::CoverFront,
-                Some(lofty::picture::MimeType::Unknown(mime)),
+                Some(lofty::picture::MimeType::from_str(&mime)),
                 None,
                 cover_data.clone(),
             );
@@ -654,8 +663,68 @@ pub fn write_tags(
         }
     }
 
+    save_tagged_file(path, tagged_file)
+}
+
+/// Write tags for a downloaded Webby track. Cover bytes are embedded in the
+/// audio file and mirrored as a per-track sidecar so file managers see the art
+/// too. Unlike [`write_tags`], this never creates a shared `cover.jpg`, which
+/// would give every download in the folder the first song's artwork.
+pub fn write_download_tags(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    album: &str,
+    genre: &str,
+    lyrics: &str,
+    cover: Option<&[u8]>,
+) -> Result<()> {
+    let mut tagged_file = Probe::open(path)?.read()?;
+    if tagged_file.primary_tag_mut().is_none() {
+        tagged_file.insert_tag(lofty::tag::Tag::new(tagged_file.primary_tag_type()));
+    }
+    let tag = tagged_file.primary_tag_mut().unwrap();
+
+    tag.set_title(title.to_string());
+    tag.set_artist(artist.to_string());
+    tag.set_album(album.to_string());
+    tag.set_genre(genre.to_string());
+    tag.remove_track();
+    tag.remove_disk();
+    tag.remove_year();
+    if !lyrics.trim().is_empty() {
+        tag.insert_text(lofty::tag::ItemKey::Lyrics, lyrics.to_string());
+    }
+
+    if let Some(raw) = cover {
+        let data = downscale_cover(raw, 512);
+        let picture = lofty::picture::Picture::new_unchecked(
+            lofty::picture::PictureType::CoverFront,
+            Some(lofty::picture::MimeType::Jpeg),
+            None,
+            data.clone(),
+        );
+        while !tag.pictures().is_empty() {
+            tag.remove_picture(0);
+        }
+        tag.push_picture(picture);
+
+        if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
+            let sidecar = parent.join(format!("{}.jpg", stem.to_string_lossy()));
+            if !sidecar.exists() {
+                let _ = std::fs::write(sidecar, data);
+            }
+        }
+    }
+
+    save_tagged_file(path, tagged_file)
+}
+
+/// Atomic tag save: copy to a temporary file in the same directory, write
+/// tags there, then rename over the original. The extension is preserved so
+/// `Probe` still recognises the format on the next read.
+fn save_tagged_file(path: &Path, mut tagged_file: lofty::file::TaggedFile) -> Result<()> {
     tagged_file.remove(lofty::tag::TagType::Id3v1);
-    // Atomic: copy → save on tmp → rename (same dir, same FS) — preserve extension for Probe
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
     let tmp = path.with_extension(format!("tmp.{}", ext));
     std::fs::copy(path, &tmp)?;
@@ -667,6 +736,8 @@ pub fn write_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_scan_media_dir() {
@@ -760,5 +831,74 @@ mod tests {
             duplicates::normalise("Boards  of, Canada!")
         );
         assert_eq!(duplicates::normalise("Sigur Rós"), "sigur rós");
+    }
+
+    #[test]
+    fn webby_download_tags_survive_round_trip() {
+        // Webby downloads are normalised to M4A before tagging, so the library
+        // must read and rewrite that container like any other local file.
+        if Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|out| !out.status.success())
+            .unwrap_or(true)
+        {
+            eprintln!("skipping webby_download_tags_survive_round_trip: ffmpeg missing");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "omatunes-webby-tag-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("download.m4a");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !made {
+            std::fs::remove_dir_all(&dir).ok();
+            eprintln!("skipping webby_download_tags_survive_round_trip: ffmpeg could not encode");
+            return;
+        }
+
+        write_download_tags(
+            &path,
+            "Webby Song",
+            "Webby Artist",
+            "Webby Album",
+            "Webby",
+            "[00:01.00] la la",
+            Some(b"jpeg-bytes"),
+        )
+        .unwrap();
+
+        let info = read_tags(&path).unwrap();
+        assert_eq!(info.title, "Webby Song");
+        assert_eq!(info.artist, "Webby Artist");
+        assert_eq!(info.album, "Webby Album");
+        assert_eq!(info.genre, "Webby");
+        assert_eq!(info.lyrics, "[00:01.00] la la");
+        assert!(dir.join("download.jpg").is_file());
+        assert_eq!(load_cover(&path).as_deref(), Some(&b"jpeg-bytes"[..]));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -12,6 +12,7 @@ credited in [README.md](README.md).
 - Webby searches now follow YouTube Music continuation pages automatically up to 200 results and merge YouTube's own `yt-dlp` search results, so tracks missing from the Music endpoint still appear.
 - Webby results support ↑/↓ navigation, Enter/double-click playback, and a ⋮ menu on each row holding Play, Queue, Play next, Save, Download, Radio and Artist page. Next/Previous now cycle every result in the visible Search/History/collection area instead of only the prepared download window; the queue panel cycles the whole play queue.
 - A resizable rounded lyrics popup opened from the Lyrics tab, with larger type and Escape-to-close.
+- **Webby Download** now saves a real library track: audio with embedded artwork and lyrics, Webby genre/album tags, a safe `Artist - Title [video-id]` filename, and an immediate rescan so shuffle, likes, play counts, queue, MPRIS and the tag editor all work on it like any local file.
 
 ### Changed
 
@@ -21,11 +22,17 @@ credited in [README.md](README.md).
 - All user-facing **Online** labels are now **Webby**, including settings, sidebar, tooltips, cached track metadata, toasts, and the saved playlist. Existing `Online` playlists migrate to `Webby` once.
 - Webby audio is resolved with `yt-dlp` and cached before playback, so Omatunes' existing local-file engine, preload path and MPRIS pipeline remain the only player.
 - **Settings → Webby** controls the `yt-dlp` path, audio format selector, search result count (1–200), download directory, streaming cache size and artist popular-songs ordering.
-- Omatunes-native Webby history and prepared tracks live in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage. Restarting now restores a Webby track/queue from that record, skips missing or half-finished cache files quietly, and never prunes the current or queued Webby audio.
+- Omatunes-native Webby history and prepared tracks live in `~/.config/omatunes/online.json`; no Drift files, account data, browser cookies or credential storage. Restarting now restores a Webby track/queue from that record, skips missing or half-finished cache files quietly, and never prunes the current, queued, saved or historical Webby audio.
+- Downloads outside every configured music root fall back to `<first music root>/Online`, so a saved Webby track is always inside a scanned library path.
 
 ### Fixed
 
 - Starting with a Webby track as the last played item no longer shows **Could not prepare online audio** or hands a stale cache path to the audio engine. The last track and queue are rebuilt from Omatunes' own Webby record, and an incomplete download is ignored instead of retried forever.
+- Turning shuffle off restores the real pre-shuffle queue instead of replacing it with the entire library, so Webby entries and queued tracks survive the toggle.
+- Webby likes survive restart: they are read back from `db.json`, and no xLIKE tags are written into the temporary streaming cache.
+- Webby artwork is restored from a per-track sidecar next to the cached audio, and unsynced LRCLIB lyrics are no longer turned into fake `[00:00.00]` timestamps.
+- **Clear** now empties Webby history in Omatunes' own store instead of only hiding the current results.
+- Legacy raw WebM downloads are converted to tagged M4A instead of appearing in the library as untagged video ids.
 
 ### Scope
 

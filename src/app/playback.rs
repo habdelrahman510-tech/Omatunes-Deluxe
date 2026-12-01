@@ -1,4 +1,4 @@
-// Split out of app.rs; methods only, no logic changes.
+// Playback, queue and MPRIS helpers split out of app/mod.rs.
 use super::*;
 
 impl AppState {

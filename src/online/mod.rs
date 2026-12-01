@@ -191,6 +191,15 @@ impl Default for OnlineSettings {
     }
 }
 
+/// A finished download, ready to be added to the local library by a rescan.
+#[derive(Debug, Clone)]
+pub struct DownloadedTrack {
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+}
+
 pub fn watch_url(id: &str) -> String {
     format!("https://music.youtube.com/watch?v={id}")
 }
@@ -225,7 +234,7 @@ pub fn cache_path(id: &str) -> PathBuf {
 pub fn cached_audio(id: &str) -> Option<PathBuf> {
     let dir = cache_dir();
     let direct = cache_path(id);
-    if direct.is_file() {
+    if audio_file_ready(&direct) {
         return Some(direct);
     }
     let entries = std::fs::read_dir(&dir).ok()?;
@@ -233,7 +242,7 @@ pub fn cached_audio(id: &str) -> Option<PathBuf> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
+            audio_file_ready(p)
                 && p.file_stem()
                     .and_then(|s| s.to_str())
                     .map(|s| s == id)
@@ -244,20 +253,60 @@ pub fn cached_audio(id: &str) -> Option<PathBuf> {
     found.pop()
 }
 
+/// A downloaded file counts as audio only once it is complete and non-empty.
+/// yt-dlp leaves `.part`/`.ytdl` files behind after an interrupted run.
+pub fn audio_file_ready(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    path.is_file()
+        && path.extension().is_some()
+        && !name.ends_with(".part")
+        && !name.ends_with(".ytdl")
+        && std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
 pub fn prune_cache(keep: usize) {
     let Ok(entries) = std::fs::read_dir(cache_dir()) else {
         return;
     };
     // Never delete the track that startup will restore or the Webby queue it
     // belongs to, even when the operator replays an older cached result.
-    let protected: HashSet<PathBuf> = crate::db::get(|db| {
+    let mut protected: HashSet<PathBuf> = crate::db::get(|db| {
         let mut paths = HashSet::new();
         if let Some(path) = &db.last_track_path {
             paths.insert(path.clone());
         }
         paths.extend(db.last_queue_paths.iter().cloned());
+        if let Some(webby) = db.playlists.get("Webby") {
+            paths.extend(webby.iter().cloned());
+        }
         paths
     });
+    // Saved/history results live in Omatunes' own store, not in db.json. Keep
+    // their audio as well, or the Webby tab silently loses saved tracks.
+    if let Ok(text) = std::fs::read_to_string(crate::paths::online_data()) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            if let Some(tracks) = value.get("tracks").and_then(Value::as_array) {
+                for path in tracks
+                    .iter()
+                    .filter_map(|t| t.get("path").and_then(Value::as_str))
+                {
+                    protected.insert(PathBuf::from(path));
+                }
+            }
+            if let Some(history) = value.get("history").and_then(Value::as_array) {
+                for id in history
+                    .iter()
+                    .filter_map(|t| t.get("video_id").and_then(Value::as_str))
+                {
+                    if let Some(path) = cached_audio(id) {
+                        protected.insert(path);
+                    }
+                }
+            }
+        }
+    }
     let mut files: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -271,7 +320,9 @@ pub fn prune_cache(keep: usize) {
     files.sort_by_key(|(t, _)| *t);
     let excess = files.len() - keep;
     for (_, path) in files.into_iter().take(excess) {
+        let sidecar = path.with_extension("jpg");
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(sidecar);
     }
 }
 
@@ -649,33 +700,6 @@ pub fn parse_ytdlp_lines(text: &str) -> Result<Vec<OnlineResult>, String> {
     Ok(tracks)
 }
 
-/// Resolve a direct stream URL. Kept for diagnostics and future backends; the
-/// current engine plays the cached file returned by [`download_audio`].
-pub fn resolve_stream(id: &str, settings: &OnlineSettings) -> Result<String, String> {
-    if !is_valid_id(id) {
-        return Err("Invalid video id".into());
-    }
-    let stdout = run_ytdlp(
-        settings,
-        &[
-            "-f",
-            &settings.format,
-            "--no-playlist",
-            "--no-warnings",
-            "--socket-timeout",
-            "15",
-            "-g",
-            &watch_url(id),
-        ],
-    )?;
-    stdout
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("http://") || line.starts_with("https://"))
-        .map(str::to_string)
-        .ok_or_else(|| last_error(&stdout, "No playable audio stream was found"))
-}
-
 pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result<PathBuf, String> {
     if !is_valid_id(id) {
         return Err("Invalid video id".into());
@@ -684,7 +708,7 @@ pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result
     if is_stream_cache {
         prune_cache(settings.cache_files);
     }
-    if let Some(path) = audio_in_dir(dir, id) {
+    if let Some(path) = audio_in_dir(dir, id).filter(|p| audio_file_ready(p)) {
         return Ok(path);
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create audio cache: {e}"))?;
@@ -708,7 +732,199 @@ pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result
             &url,
         ],
     )?;
-    audio_in_dir(dir, id).ok_or_else(|| "yt-dlp finished without an audio file".into())
+    audio_in_dir(dir, id)
+        .filter(|p| audio_file_ready(p))
+        .ok_or_else(|| "yt-dlp finished without an audio file".into())
+}
+
+/// Download a Webby result as a real library file: tagged title/artist/album,
+/// embedded artwork and lyrics, and a safe filename that keeps the video id so
+/// the same song can always be found again.
+pub fn download_track(
+    result: &OnlineResult,
+    settings: &OnlineSettings,
+) -> Result<DownloadedTrack, String> {
+    if !is_valid_id(&result.video_id) {
+        return Err("Invalid video id".into());
+    }
+    let dir = &settings.download_dir;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create download folder: {e}"))?;
+
+    let stem = format!(
+        "{} - {} [{}]",
+        safe_component(&result.artist, 48),
+        safe_component(&result.title, 72),
+        result.video_id
+    );
+    let path = if let Some(path) = audio_with_stem(dir, &stem) {
+        path
+    } else if let Some(raw) = audio_in_dir(dir, &result.video_id).filter(|p| audio_file_ready(p)) {
+        // Older builds saved raw `<video-id>.webm` files. Reuse them instead
+        // of pulling the same audio a second time.
+        let ext = raw
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("webm")
+            .to_string();
+        let target = dir.join(format!("{stem}.{ext}"));
+        std::fs::rename(&raw, &target)
+            .map_err(|e| format!("Could not rename downloaded audio: {e}"))?;
+        target
+    } else {
+        let dir_text = dir.to_string_lossy().to_string();
+        let template = dir
+            .join(format!("{stem}.%(ext)s"))
+            .to_string_lossy()
+            .to_string();
+        run_ytdlp(
+            settings,
+            &[
+                "-f",
+                &settings.format,
+                "--no-playlist",
+                "--no-warnings",
+                "--no-progress",
+                "--no-mtime",
+                "--extract-audio",
+                "--audio-format",
+                "m4a",
+                "--paths",
+                &dir_text,
+                "-o",
+                &template,
+                "--",
+                &watch_url(&result.video_id),
+            ],
+        )?;
+        audio_with_stem(dir, &stem)
+            .ok_or_else(|| "yt-dlp finished without an audio file".to_string())?
+    };
+    // yt-dlp is asked for M4A above; this also rescues older WebM downloads so
+    // Lofty can embed artwork and LRC lyrics in the file.
+    let path = ensure_taggable(&path)?;
+
+    let cover = fetch_thumbnail(result);
+    let lyrics = fetch_lyrics(&result.title, &result.artist).unwrap_or_default();
+    let album = if result.album.trim().is_empty() {
+        "Webby"
+    } else {
+        result.album.trim()
+    }
+    .to_string();
+    crate::library::write_download_tags(
+        &path,
+        &result.title,
+        &result.artist,
+        &album,
+        "Webby",
+        &lyrics_to_lrc(&lyrics),
+        cover.as_deref(),
+    )
+    .map_err(|e| format!("Could not write download tags: {e}"))?;
+
+    // A previous raw download would otherwise appear as a duplicate library
+    // track with the video id as its title.
+    for stale in raw_downloads(dir, &result.video_id) {
+        if stale != path {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+
+    Ok(DownloadedTrack {
+        path,
+        title: result.title.clone(),
+        artist: result.artist.clone(),
+        album,
+    })
+}
+
+fn ensure_taggable(path: &Path) -> Result<PathBuf, String> {
+    let is_webm = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("webm") || e.eq_ignore_ascii_case("mkv"));
+    if !is_webm {
+        return Ok(path.to_path_buf());
+    }
+    let target = path.with_extension("m4a");
+    let output = Command::new("ffmpeg")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-y")
+        .arg("-i")
+        .arg(path)
+        .arg("-c:a")
+        .arg("aac")
+        .arg("-b:a")
+        .arg("192k")
+        .arg(&target)
+        .output()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(last_error(&stderr, "Could not convert WebM audio to M4A"));
+    }
+    let _ = std::fs::remove_file(path);
+    Ok(target)
+}
+
+fn safe_component(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | '%' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+        {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.chars().next_back().is_some_and(char::is_whitespace) {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    let cleaned = out.trim().trim_matches('.').to_string();
+    let mut cleaned = if cleaned.is_empty() {
+        "Unknown".to_string()
+    } else {
+        cleaned
+    };
+    if cleaned.chars().count() > max_chars {
+        cleaned = cleaned.chars().take(max_chars).collect::<String>();
+        cleaned = cleaned.trim_end().to_string();
+    }
+    cleaned
+}
+
+fn audio_with_stem(dir: &Path, stem: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            audio_file_ready(p)
+                && crate::library::is_audio_file(p)
+                && p.file_stem().and_then(|s| s.to_str()) == Some(stem)
+        })
+        .collect();
+    found.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+    found.pop()
+}
+
+fn raw_downloads(dir: &Path, id: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| audio_file_ready(p) && p.file_stem().and_then(|s| s.to_str()) == Some(id))
+        .collect()
 }
 
 pub fn fetch_thumbnail(result: &OnlineResult) -> Option<Vec<u8>> {
@@ -783,6 +999,37 @@ pub fn fetch_lyrics(title: &str, artist: &str) -> Result<Lyrics, String> {
         });
     }
     Ok(Lyrics::default())
+}
+
+/// Render fetched lyrics for Omatunes' LRC-capable track model. Unsynced
+/// lyrics stay plain text; inventing `[00:00.00]` for them makes the synced
+/// lyric view highlight the whole song at once.
+pub fn lyrics_to_lrc(lyrics: &Lyrics) -> String {
+    if lyrics.lines.is_empty() {
+        return String::new();
+    }
+    if !lyrics.synced {
+        return lyrics
+            .lines
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    lyrics
+        .lines
+        .iter()
+        .map(|(at, line)| {
+            let secs = at.as_secs_f64();
+            format!(
+                "[{:02}:{:05.2}] {}",
+                (secs / 60.0) as u64,
+                secs % 60.0,
+                line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn parse_lrc(source: &str) -> Vec<(Duration, String)> {
@@ -1395,6 +1642,29 @@ mod tests {
         assert_eq!(lyrics.len(), 2);
         assert_eq!(lyrics[0].1, "first");
         assert_eq!(lyrics[1].0, Duration::from_millis(3000));
+    }
+
+    #[test]
+    fn download_names_are_safe_for_yt_dlp_templates() {
+        assert_eq!(safe_component("A/B: C%? *D*", 40), "AB C D");
+        assert_eq!(safe_component("   ", 10), "Unknown");
+        let long = "x".repeat(100);
+        assert_eq!(safe_component(&long, 12).chars().count(), 12);
+    }
+
+    #[test]
+    fn unsynced_lyrics_stay_plain_text() {
+        let plain = Lyrics {
+            synced: false,
+            lines: vec![(Duration::ZERO, "first line\nsecond line".into())],
+        };
+        assert_eq!(lyrics_to_lrc(&plain), "first line\nsecond line");
+
+        let synced = Lyrics {
+            synced: true,
+            lines: vec![(Duration::from_secs(90), "never gonna".into())],
+        };
+        assert_eq!(lyrics_to_lrc(&synced), "[01:30.00] never gonna");
     }
 
     #[test]
