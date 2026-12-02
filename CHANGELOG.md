@@ -16,9 +16,14 @@ credited in [README.md](README.md).
 
 ### Changed
 
+- Webby searches paint the first page as soon as YouTube Music answers, then finish the 200-result cap and the `yt-dlp` merge in the background, so typing a query no longer waits for the slowest source.
+- Webby searches are cached for ten minutes, so repeating or backing into the same query answers instantly.
+- Webby playback now fetches artwork and lyrics on their own thread while the audio downloads, instead of adding both network waits to the start of every track.
+- Webby artwork stops at the first real high-resolution image instead of downloading every thumbnail variant on each play.
+- Webby downloads use parallel fragments and give up on dead retries sooner, so a stalled fetch fails fast instead of hanging.
 - Webby is the large main play area; the far-right panel is now the launcher, with the globe tab and both shortcuts opening it.
 - Webby's result rows stay light and single-line; every action is tucked into the per-row ⋮ menu instead of a footer or permanent Play button.
-- Webby artwork prefers the largest advertised YouTube Music thumbnail, then compares real JPEG dimensions across every public variant instead of accepting the first tiny image or a missing-image placeholder.
+- Webby artwork prefers the largest advertised YouTube Music thumbnail, rejects the tiny missing-image placeholder, and stops at the first real high-resolution image instead of downloading every variant.
 - All user-facing **Online** labels are now **Webby**, including settings, sidebar, tooltips, cached track metadata, toasts, and the saved playlist. Existing `Online` playlists migrate to `Webby` once.
 - Webby audio is resolved with `yt-dlp` and cached before playback, so Omatunes' existing local-file engine, preload path and MPRIS pipeline remain the only player.
 - **Settings → Webby** controls the `yt-dlp` path, audio format selector, search result count (1–200), download directory, streaming cache size and artist popular-songs ordering.

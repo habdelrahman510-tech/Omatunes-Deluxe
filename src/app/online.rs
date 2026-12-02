@@ -205,11 +205,43 @@ impl AppState {
         self.show_webby_panel();
         let kind = self.online_kind;
         let settings = crate::config::get().online_settings();
+        let limit = settings.search_limit;
+        let task_query = query.clone();
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || provider::search(kind, &query, &settings))
+                tokio::task::spawn_blocking(move || provider::search_first(kind, &query, limit))
                     .await
                     .unwrap_or_else(|e| Err(format!("Search task failed: {e}")))
+            },
+            move |result| match result {
+                Ok(page) => Message::OnlineSearchFirst {
+                    token,
+                    kind,
+                    query: task_query.clone(),
+                    page,
+                },
+                Err(error) => Message::OnlineFailed { token, error },
+            },
+        )
+    }
+
+    /// Fill the configured result cap in the background once the first page is
+    /// already on screen. Continuation pages and `yt-dlp` run together.
+    pub(super) fn online_search_deep(
+        &mut self,
+        token: u64,
+        kind: provider::SearchKind,
+        query: String,
+        first: provider::SearchPage,
+    ) -> Task<Message> {
+        let settings = crate::config::get().online_settings();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    provider::search_deep(kind, &query, &settings, first)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Search task failed: {e}")))
             },
             move |result| match result {
                 Ok(page) => Message::OnlineSearchLoaded { token, page },
@@ -466,30 +498,51 @@ fn prepare_results(
         .first()
         .cloned()
         .ok_or_else(|| "No track prepared".to_string())?;
-    let mut prepared = Vec::new();
-    for (position, result) in results.into_iter().enumerate() {
-        let path = provider::cached_audio(&result.video_id)
-            .unwrap_or_else(|| provider::cache_path(&result.video_id));
-        if !provider::audio_file_ready(&path) {
-            provider::download_audio(&result.video_id, &provider::cache_dir(), settings)?;
-        }
-        let path = provider::cached_audio(&result.video_id).unwrap_or(path);
-        let cover = if position == 0 {
-            let cover = provider::fetch_thumbnail(&result);
-            if let Some(bytes) = &cover {
-                write_cache_cover(&path, bytes);
+
+    // Artwork and lyrics are polish, not a prerequisite for sound. Fetch them on
+    // their own thread while `yt-dlp` downloads the audio, so the user waits for
+    // one slow thing instead of three in a row.
+    let (paths, cover, lyrics) = std::thread::scope(|scope| -> Result<_, String> {
+        let primer = source.clone();
+        let polish = scope.spawn(move || {
+            let cover = provider::fetch_thumbnail(&primer);
+            let lyrics = provider::fetch_lyrics(&primer.title, &primer.artist).unwrap_or_default();
+            (cover, lyrics)
+        });
+
+        let mut paths = Vec::with_capacity(results.len());
+        for result in &results {
+            let path = provider::cached_audio(&result.video_id)
+                .unwrap_or_else(|| provider::cache_path(&result.video_id));
+            if !provider::audio_file_ready(&path) {
+                provider::download_audio(&result.video_id, &provider::cache_dir(), settings)?;
             }
-            cover
-        } else {
-            None
-        };
-        let lyrics = if position == 0 {
-            provider::fetch_lyrics(&result.title, &result.artist).unwrap_or_default()
-        } else {
-            provider::Lyrics::default()
-        };
-        prepared.push(online_track(&result, path, cover, &lyrics));
+            paths.push(provider::cached_audio(&result.video_id).unwrap_or(path));
+        }
+
+        let (cover, lyrics) = polish
+            .join()
+            .unwrap_or_else(|_| (None, provider::Lyrics::default()));
+        Ok((paths, cover, lyrics))
+    })?;
+
+    if let (Some(bytes), Some(path)) = (&cover, paths.first()) {
+        write_cache_cover(path, bytes);
     }
+
+    let prepared: Vec<Track> = results
+        .iter()
+        .zip(paths)
+        .enumerate()
+        .map(|(position, (result, path))| {
+            if position == 0 {
+                online_track(result, path, cover.clone(), &lyrics)
+            } else {
+                online_track(result, path, None, &provider::Lyrics::default())
+            }
+        })
+        .collect();
+
     let first = prepared
         .first()
         .cloned()

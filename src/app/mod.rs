@@ -431,6 +431,12 @@ pub enum Message {
     OnlineImportChanged(String),
     OnlineKindNext,
     OnlineSearch,
+    OnlineSearchFirst {
+        token: u64,
+        kind: crate::online::SearchKind,
+        query: String,
+        page: crate::online::SearchPage,
+    },
     OnlineSearchLoaded {
         token: u64,
         page: crate::online::SearchPage,
@@ -5778,6 +5784,40 @@ impl AppState {
                 Task::none()
             }
             Message::OnlineSearch => self.online_search(),
+            Message::OnlineSearchFirst {
+                token,
+                kind,
+                query,
+                page,
+            } => {
+                if !online::is_current_token(token, self.online_token) {
+                    return Task::none();
+                }
+                self.online_mode = online::OnlineMode::Search;
+                self.online_active_collection = None;
+                self.online_results = page.tracks.clone();
+                self.online_collections = page.collections.clone();
+                self.online_continuation = page.continuation.clone();
+                self.online_last_click = None;
+                self.online_row_menu = None;
+                self.show_webby_panel();
+                self.online_selected = if self.online_results.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.online_status =
+                    if self.online_results.is_empty() && self.online_collections.is_empty() {
+                        "Searching…".into()
+                    } else {
+                        format!(
+                            "{} · {} found, filling…",
+                            kind.label(),
+                            self.online_results.len().max(self.online_collections.len())
+                        )
+                    };
+                self.online_search_deep(token, kind, query, page)
+            }
             Message::OnlineSearchLoaded { token, page } => {
                 if !online::is_current_token(token, self.online_token) {
                     return Task::none();
@@ -5791,10 +5831,10 @@ impl AppState {
                 self.online_last_click = None;
                 self.online_row_menu = None;
                 self.show_webby_panel();
-                self.online_selected = if self.online_results.is_empty() {
-                    None
-                } else {
-                    Some(0)
+                self.online_selected = match self.online_selected {
+                    Some(index) if index < self.online_results.len() => Some(index),
+                    _ if self.online_results.is_empty() => None,
+                    _ => Some(0),
                 };
                 self.online_status =
                     if self.online_results.is_empty() && self.online_collections.is_empty() {

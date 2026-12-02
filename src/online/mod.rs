@@ -8,12 +8,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 const YT_BASE: &str = "https://music.youtube.com/youtubei/v1";
 const SEARCH_FILTERS: [&str; 4] = [
@@ -26,6 +26,8 @@ const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firef
 const DEFAULT_SEARCH_LIMIT: usize = 200;
 const DEFAULT_CACHE_FILES: usize = 40;
 const THUMB_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(600);
+static SEARCH_CACHE: OnceLock<Mutex<HashMap<String, (Instant, SearchPage)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchKind {
@@ -371,6 +373,175 @@ fn post(path: &str, body: Value) -> Result<Value, String> {
         .map_err(|e| format!("YouTube returned unreadable JSON: {e}"))
 }
 
+fn search_cache_key(kind: SearchKind, query: &str, limit: usize) -> String {
+    format!("{}|{}|{}", kind.label(), query.trim().to_lowercase(), limit)
+}
+
+fn cached_search(key: &str) -> Option<SearchPage> {
+    let cache = SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().ok()?;
+    match cache.get(key) {
+        Some((at, page)) if at.elapsed() <= SEARCH_CACHE_TTL => Some(page.clone()),
+        Some(_) => {
+            cache.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn cache_search(key: String, page: &SearchPage) {
+    let cache = SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut cache) = cache.lock() {
+        cache.retain(|_, (at, _)| at.elapsed() <= SEARCH_CACHE_TTL);
+        cache.insert(key, (Instant::now(), page.clone()));
+    }
+}
+
+fn post_search_page(
+    kind: SearchKind,
+    query: &str,
+    token: Option<&str>,
+) -> Result<SearchPage, String> {
+    let (body, path) = if let Some(token) = token {
+        (
+            json!({ "context": context() }),
+            format!("search?prettyPrint=false&ctoken={token}&continuation={token}"),
+        )
+    } else {
+        (
+            json!({ "query": query, "params": kind.filter(), "context": context() }),
+            "search?prettyPrint=false".to_string(),
+        )
+    };
+    let response = post(&path, body)?;
+    Ok(parse_search_response(&response, kind))
+}
+
+fn append_search_page(page: &mut SearchPage, chunk: SearchPage, limit: usize) {
+    for track in chunk.tracks {
+        if page.tracks.len() >= limit {
+            break;
+        }
+        if !page.tracks.iter().any(|t| t.video_id == track.video_id) {
+            page.tracks.push(track);
+        }
+    }
+    for collection in chunk.collections {
+        if page.collections.len() >= limit {
+            break;
+        }
+        if !page
+            .collections
+            .iter()
+            .any(|c| c.browse_id == collection.browse_id)
+        {
+            page.collections.push(collection);
+        }
+    }
+    page.continuation = chunk.continuation;
+}
+
+/// One fast YouTube Music request, used to paint the result list before the
+/// slower continuation pages and `yt-dlp` merge finish.
+pub fn search_first(kind: SearchKind, query: &str, limit: usize) -> Result<SearchPage, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(SearchPage::default());
+    }
+    let limit = limit.max(1);
+    if let Some(page) = cached_search(&search_cache_key(kind, query, limit)) {
+        return Ok(page);
+    }
+    post_search_page(kind, query, None)
+}
+
+/// Fill the rest of the configured result cap and merge YouTube's own public
+/// search. Continuation pages and `yt-dlp` run at the same time instead of
+/// making the user pay for both waits back-to-back.
+pub fn search_deep(
+    kind: SearchKind,
+    query: &str,
+    settings: &OnlineSettings,
+    first: SearchPage,
+) -> Result<SearchPage, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(SearchPage::default());
+    }
+    let limit = settings.search_limit.max(1);
+    let cache_key = search_cache_key(kind, query, limit);
+    if let Some(page) = cached_search(&cache_key) {
+        return Ok(page);
+    }
+
+    let (mut page, youtube) =
+        std::thread::scope(|scope| -> Result<(SearchPage, Vec<OnlineResult>), String> {
+            let youtube_handle = if kind == SearchKind::Songs {
+                Some(scope.spawn(|| yt_dlp_search(query, limit, settings)))
+            } else {
+                None
+            };
+            let mut page = first;
+            let mut seen_tokens: HashSet<String> = page.continuation.iter().cloned().collect();
+            let mut first_error = None;
+            loop {
+                let enough = match kind {
+                    SearchKind::Songs => page.tracks.len() >= limit,
+                    _ => page.collections.len() >= limit,
+                };
+                if enough {
+                    break;
+                }
+                let Some(token) = page.continuation.clone() else {
+                    break;
+                };
+                if !seen_tokens.insert(token.clone()) {
+                    page.continuation = None;
+                    break;
+                }
+                match post_search_page(kind, query, Some(&token)) {
+                    Ok(chunk) => append_search_page(&mut page, chunk, limit),
+                    Err(error) => {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                        page.continuation = None;
+                        break;
+                    }
+                }
+            }
+            let youtube = match youtube_handle {
+                Some(handle) => match handle.join() {
+                    Ok(Ok(tracks)) => tracks,
+                    Ok(Err(error)) => {
+                        if page.tracks.is_empty() {
+                            return Err(error);
+                        }
+                        Vec::new()
+                    }
+                    Err(_) => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            if page.tracks.is_empty() && page.collections.is_empty() {
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
+            }
+            Ok((page, youtube))
+        })?;
+
+    if kind == SearchKind::Songs {
+        page.tracks = merge_results(page.tracks, youtube, limit);
+    }
+    if page.tracks.is_empty() && page.collections.is_empty() {
+        return Err("No results found".into());
+    }
+    cache_search(cache_key, &page);
+    Ok(page)
+}
+
 pub fn search(
     kind: SearchKind,
     query: &str,
@@ -380,95 +551,8 @@ pub fn search(
     if query.is_empty() {
         return Ok(SearchPage::default());
     }
-    let limit = settings.search_limit.max(1);
-    let mut page = SearchPage::default();
-    let mut seen_tokens = HashSet::new();
-    let mut token: Option<String> = None;
-    let mut first_error: Option<String> = None;
-
-    // Follow YouTube Music continuation pages until the configured cap is hit.
-    // A later page failing is not fatal; keep whatever was already collected.
-    loop {
-        let (body, path) = if let Some(ref tok) = token {
-            (
-                json!({ "context": context() }),
-                format!("search?prettyPrint=false&ctoken={tok}&continuation={tok}"),
-            )
-        } else {
-            (
-                json!({ "query": query, "params": kind.filter(), "context": context() }),
-                "search?prettyPrint=false".to_string(),
-            )
-        };
-        let response = match post(&path, body) {
-            Ok(response) => response,
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-                break;
-            }
-        };
-        let chunk = parse_search_response(&response, kind);
-        for track in chunk.tracks {
-            if page.tracks.len() >= limit {
-                break;
-            }
-            if !page.tracks.iter().any(|t| t.video_id == track.video_id) {
-                page.tracks.push(track);
-            }
-        }
-        for collection in chunk.collections {
-            if page.collections.len() >= limit {
-                break;
-            }
-            if !page
-                .collections
-                .iter()
-                .any(|c| c.browse_id == collection.browse_id)
-            {
-                page.collections.push(collection);
-            }
-        }
-        match chunk.continuation {
-            Some(next) if seen_tokens.insert(next.clone()) => token = Some(next),
-            _ => {
-                token = None;
-                break;
-            }
-        }
-        let enough = match kind {
-            SearchKind::Songs => page.tracks.len() >= limit,
-            _ => page.collections.len() >= limit,
-        };
-        if enough {
-            break;
-        }
-    }
-
-    // Keep the next page so "More" can go past the automatic cap.
-    page.continuation = token;
-
-    if kind == SearchKind::Songs {
-        // YouTube's own search result list often contains videos the Music
-        // endpoint omits. Merge both sources instead of treating yt-dlp as a
-        // last-resort fallback only.
-        let youtube = match yt_dlp_search(query, limit, settings) {
-            Ok(tracks) => tracks,
-            Err(error) => {
-                if page.tracks.is_empty() {
-                    return Err(error);
-                }
-                Vec::new()
-            }
-        };
-        page.tracks = merge_results(page.tracks, youtube, limit);
-    }
-
-    if page.tracks.is_empty() && page.collections.is_empty() {
-        return Err(first_error.unwrap_or_else(|| "No results found".into()));
-    }
-    Ok(page)
+    let first = search_first(kind, query, settings.search_limit)?;
+    search_deep(kind, query, settings, first)
 }
 
 pub fn search_more(token: &str, kind: SearchKind, limit: usize) -> Result<SearchPage, String> {
@@ -724,6 +808,12 @@ pub fn download_audio(id: &str, dir: &Path, settings: &OnlineSettings) -> Result
             "--no-warnings",
             "--no-progress",
             "--no-mtime",
+            "--concurrent-fragments",
+            "4",
+            "--retries",
+            "3",
+            "--fragment-retries",
+            "3",
             "--paths",
             &dir_text,
             "-o",
@@ -947,9 +1037,13 @@ pub fn fetch_thumbnail(result: &OnlineResult) -> Option<Vec<u8>> {
         };
 
         // `maxresdefault` can return a valid 120x90 placeholder when no full
-        // resolution image exists. Do not settle for the first JPEG; keep the
-        // largest real one from every public thumbnail variant.
+        // resolution image exists. Anything bigger than that placeholder is
+        // already the best answer, so stop instead of paying for every
+        // remaining variant.
         let pixels = u64::from(width) * u64::from(height);
+        if pixels > 120 * 90 {
+            return Some(bytes);
+        }
         if best.as_ref().map_or(true, |(current, _)| pixels > *current) {
             best = Some((pixels, bytes));
         }
@@ -1634,6 +1728,42 @@ mod tests {
         );
         let ids: Vec<_> = merged.iter().map(|r| r.video_id.as_str()).collect();
         assert_eq!(ids, ["aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"]);
+    }
+
+    #[test]
+    fn cached_searches_ignore_case_and_padding() {
+        let page = SearchPage {
+            tracks: vec![result("dQw4w9WgXcQ")],
+            ..SearchPage::default()
+        };
+        let key = search_cache_key(SearchKind::Songs, "Never Gonna", 20);
+        cache_search(key.clone(), &page);
+        assert_eq!(
+            key,
+            search_cache_key(SearchKind::Songs, " never gonna ", 20)
+        );
+        assert_eq!(cached_search(&key).map(|p| p.tracks.len()), Some(1));
+        assert!(cached_search(&search_cache_key(SearchKind::Albums, "never gonna", 20)).is_none());
+        assert!(cached_search(&search_cache_key(SearchKind::Songs, "never gonna", 200)).is_none());
+    }
+
+    #[test]
+    fn appending_a_page_respects_the_result_cap() {
+        let mut page = SearchPage {
+            tracks: vec![result("aaaaaaaaaaa")],
+            ..SearchPage::default()
+        };
+        let chunk = SearchPage {
+            tracks: vec![
+                result("aaaaaaaaaaa"),
+                result("bbbbbbbbbbb"),
+                result("ccccccccccc"),
+            ],
+            ..SearchPage::default()
+        };
+        append_search_page(&mut page, chunk, 2);
+        let ids: Vec<_> = page.tracks.iter().map(|r| r.video_id.as_str()).collect();
+        assert_eq!(ids, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
     }
 
     #[test]
