@@ -255,17 +255,35 @@ pub fn cached_audio(id: &str) -> Option<PathBuf> {
     found.pop()
 }
 
-/// A downloaded file counts as audio only once it is complete and non-empty.
-/// yt-dlp leaves `.part`/`.ytdl` files behind after an interrupted run.
+/// A downloaded file counts as audio only once it is complete, non-empty and
+/// actually audio. The cache also holds `<id>.jpg` artwork sidecars, and an
+/// older build happily treated one of those as the song; the audio engine then
+/// failed to decode a JPEG and skipped on with nothing on screen.
 pub fn audio_file_ready(path: &Path) -> bool {
+    const AUDIO_EXTS: [&str; 12] = [
+        "m4a", "webm", "weba", "opus", "ogg", "oga", "mp3", "flac", "wav", "aac", "mka", "mp4",
+    ];
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    path.is_file()
-        && path.extension().is_some()
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+        && path.is_file()
         && !name.ends_with(".part")
         && !name.ends_with(".ytdl")
         && std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
+/// Recover the YouTube id from a cache path, including the broken legacy shape
+/// where a cover sidecar (`<id>.jpg`) was stored as the track itself.
+pub fn video_id_from_cache_path(path: &Path) -> Option<String> {
+    if !path.starts_with(cache_dir()) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    is_valid_id(stem).then(|| stem.to_string())
 }
 
 pub fn prune_cache(keep: usize) {
@@ -312,7 +330,9 @@ pub fn prune_cache(keep: usize) {
     let mut files: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        // Artwork sidecars are not cache entries; counting them would prune
+        // audio without ever reclaiming much space.
+        .filter(|p| audio_file_ready(p))
         .filter(|p| !protected.contains(p))
         .filter_map(|p| p.metadata().and_then(|m| m.modified()).ok().map(|t| (t, p)))
         .collect();
@@ -322,9 +342,10 @@ pub fn prune_cache(keep: usize) {
     files.sort_by_key(|(t, _)| *t);
     let excess = files.len() - keep;
     for (_, path) in files.into_iter().take(excess) {
-        let sidecar = path.with_extension("jpg");
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(sidecar);
+        let _ = std::fs::remove_file(&path);
+        for ext in ["jpg", "jpeg", "png", "webp"] {
+            let _ = std::fs::remove_file(path.with_extension(ext));
+        }
     }
 }
 
@@ -1187,7 +1208,7 @@ fn audio_in_dir(dir: &Path, id: &str) -> Option<PathBuf> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
+            audio_file_ready(p)
                 && p.file_stem()
                     .and_then(|s| s.to_str())
                     .map(|s| s == id)
@@ -1690,6 +1711,24 @@ fn cache_home() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_sidecar_paths_recover_their_video_id() {
+        let audio = cache_dir().join("dQw4w9WgXcQ.webm");
+        let sidecar = cache_dir().join("dQw4w9WgXcQ.jpg");
+        assert_eq!(
+            video_id_from_cache_path(&sidecar).as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            video_id_from_cache_path(&audio).as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            video_id_from_cache_path(std::path::Path::new("/music/song.flac")),
+            None
+        );
+    }
 
     #[test]
     fn parses_ytdlp_jsonl_without_cookies_or_fallback_junk() {

@@ -32,6 +32,10 @@ credited in [README.md](README.md).
 
 ### Fixed
 
+- Webby no longer hands artwork to the audio engine as if it were a song. The cache only accepts real audio extensions, so a `<video-id>.jpg` cover sidecar can never become the "track" that silently skipped with nothing on screen.
+- Existing broken Webby records heal on startup: a stored path that pointed at a cover is resolved back to the real cached audio, the old image becomes that track's sleeve, and the restored last track and queue point at playable files again.
+- Every prepared Webby track now gets its sleeve at prepare time, not just the clicked one, so a track reached through the queue still shows artwork after the next launch.
+- Cache pruning counts and deletes audio only, removing a track's artwork with it instead of leaving orphaned images while it prunes songs.
 - Starting with a Webby track as the last played item no longer shows **Could not prepare online audio** or hands a stale cache path to the audio engine. The last track and queue are rebuilt from Omatunes' own Webby record, and an incomplete download is ignored instead of retried forever.
 - Turning shuffle off restores the real pre-shuffle queue instead of replacing it with the entire library, so Webby entries and queued tracks survive the toggle.
 - Webby likes survive restart: they are read back from `db.json`, and no xLIKE tags are written into the temporary streaming cache.

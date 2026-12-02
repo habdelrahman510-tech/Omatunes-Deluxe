@@ -33,6 +33,46 @@ pub(super) fn is_cache_path(path: &std::path::Path) -> bool {
     path.starts_with(provider::cache_dir())
 }
 
+/// Older builds recorded a cover sidecar (`<id>.jpg`) as the track itself
+/// because every non-empty cache file counted as audio. Resolve the real audio
+/// for that video id so stored tracks and saved queue paths heal on load.
+pub(super) fn repair_webby_path(path: PathBuf) -> PathBuf {
+    if audio_file_ready(&path) {
+        return path;
+    }
+    provider::video_id_from_cache_path(&path)
+        .and_then(|id| provider::cached_audio(&id))
+        .unwrap_or(path)
+}
+
+fn repair_webby_track(mut track: Track) -> Track {
+    let repaired = repair_webby_path(track.path.clone());
+    if repaired == track.path {
+        return track;
+    }
+    // The broken path was usually the artwork itself. Keep it as the sleeve for
+    // the recovered audio so the last played cover survives the repair.
+    let was_image = track
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp"
+            )
+        })
+        .unwrap_or(false);
+    if was_image {
+        let sidecar = repaired.with_extension("jpg");
+        if !sidecar.exists() {
+            let _ = std::fs::copy(&track.path, &sidecar);
+        }
+    }
+    track.path = repaired;
+    track
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnlinePrepareIntent {
     Play,
@@ -111,10 +151,16 @@ impl AppState {
         self.online_history = store.history.clone();
         self.online_tracks = store
             .tracks
-            .into_iter()
+            .iter()
+            .cloned()
             .map(reconcile_webby_like)
+            .map(repair_webby_track)
             .filter(|track| audio_file_ready(&track.path))
             .collect();
+        // Repairing a cover path can land two records on the same audio file.
+        let mut seen = std::collections::HashSet::new();
+        self.online_tracks
+            .retain(|track| seen.insert(track.path.clone()));
         if self.online_tracks.is_empty() {
             // Older builds never recorded prepared tracks. Rebuild the record
             // from public history plus whatever complete cache files remain.
@@ -132,9 +178,23 @@ impl AppState {
                     &provider::Lyrics::default(),
                 )));
             }
-            store.tracks = self.online_tracks.clone();
-            save_store(&store);
         }
+        // Write the healed record back and fix db paths that still point at a
+        // cover sidecar, so the last Webby track and queue restore properly.
+        store.tracks = self.online_tracks.clone();
+        save_store(&store);
+        self.repair_saved_webby_paths();
+    }
+
+    fn repair_saved_webby_paths(&mut self) {
+        let (last_track, last_queue) =
+            crate::db::get(|db| (db.last_track_path.clone(), db.last_queue_paths.clone()));
+        let last_track = last_track.map(repair_webby_path);
+        let last_queue: Vec<PathBuf> = last_queue.into_iter().map(repair_webby_path).collect();
+        crate::db::write(|db| {
+            db.last_track_path = last_track;
+            db.last_queue_paths = last_queue;
+        });
     }
 
     /// Remember prepared Webby tracks in Omatunes' own store so startup can
@@ -144,6 +204,11 @@ impl AppState {
         for track in tracks {
             if !audio_file_ready(&track.path) {
                 continue;
+            }
+            // Keep the sleeve even when the store deliberately drops the bytes:
+            // startup restores artwork from this sidecar, not from online.json.
+            if let Some(bytes) = &track.cover_data {
+                write_cache_cover(&track.path, bytes);
             }
             if !store.tracks.iter().any(|t| t.path == track.path) {
                 let mut stored = reconcile_webby_like(track.clone());
@@ -501,13 +566,16 @@ fn prepare_results(
 
     // Artwork and lyrics are polish, not a prerequisite for sound. Fetch them on
     // their own thread while `yt-dlp` downloads the audio, so the user waits for
-    // one slow thing instead of three in a row.
-    let (paths, cover, lyrics) = std::thread::scope(|scope| -> Result<_, String> {
+    // one slow thing instead of three in a row. Every prepared track gets its
+    // sleeve so any of them still shows artwork after a restart.
+    let (paths, covers, lyrics) = std::thread::scope(|scope| -> Result<_, String> {
         let primer = source.clone();
+        let artwork_for = results.clone();
         let polish = scope.spawn(move || {
-            let cover = provider::fetch_thumbnail(&primer);
             let lyrics = provider::fetch_lyrics(&primer.title, &primer.artist).unwrap_or_default();
-            (cover, lyrics)
+            let covers: Vec<Option<Vec<u8>>> =
+                artwork_for.iter().map(provider::fetch_thumbnail).collect();
+            (covers, lyrics)
         });
 
         let mut paths = Vec::with_capacity(results.len());
@@ -520,25 +588,25 @@ fn prepare_results(
             paths.push(provider::cached_audio(&result.video_id).unwrap_or(path));
         }
 
-        let (cover, lyrics) = polish
+        let (covers, lyrics) = polish
             .join()
-            .unwrap_or_else(|_| (None, provider::Lyrics::default()));
-        Ok((paths, cover, lyrics))
+            .unwrap_or_else(|_| (vec![None; paths.len()], provider::Lyrics::default()));
+        Ok((paths, covers, lyrics))
     })?;
-
-    if let (Some(bytes), Some(path)) = (&cover, paths.first()) {
-        write_cache_cover(path, bytes);
-    }
 
     let prepared: Vec<Track> = results
         .iter()
         .zip(paths)
         .enumerate()
         .map(|(position, (result, path))| {
+            let cover = covers.get(position).cloned().flatten();
+            if let Some(bytes) = &cover {
+                write_cache_cover(&path, bytes);
+            }
             if position == 0 {
-                online_track(result, path, cover.clone(), &lyrics)
+                online_track(result, path, cover, &lyrics)
             } else {
-                online_track(result, path, None, &provider::Lyrics::default())
+                online_track(result, path, cover, &provider::Lyrics::default())
             }
         })
         .collect();
@@ -650,11 +718,33 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let complete = dir.join("complete.webm");
         let partial = dir.join("partial.webm.part");
+        let artwork = dir.join("dQw4w9WgXcQ.jpg");
         std::fs::write(&complete, b"audio").unwrap();
         std::fs::write(&partial, b"audio").unwrap();
+        std::fs::write(&artwork, b"jpeg").unwrap();
         assert!(audio_file_ready(&complete));
         assert!(!audio_file_ready(&partial));
+        // Artwork sits next to the audio and must never be offered as a track.
+        assert!(!audio_file_ready(&artwork));
         assert!(!audio_file_ready(&dir.join("missing.webm")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cache_sidecar_paths_recover_their_video_id() {
+        let audio = provider::cache_dir().join("dQw4w9WgXcQ.webm");
+        let sidecar = provider::cache_dir().join("dQw4w9WgXcQ.jpg");
+        assert_eq!(
+            provider::video_id_from_cache_path(&sidecar).as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            provider::video_id_from_cache_path(&audio).as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            provider::video_id_from_cache_path(std::path::Path::new("/music/song.flac")),
+            None
+        );
     }
 }
