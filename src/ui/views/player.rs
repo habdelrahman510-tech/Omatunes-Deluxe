@@ -246,6 +246,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.repeat,
         display_track.map(|t| t.liked),
         display_track,
+        state.online_preparing.is_some(),
+        state.spinner_frame,
     );
 
     let bottom_row = row![

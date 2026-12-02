@@ -12,6 +12,8 @@ pub fn playback_controls<'a>(
     repeat: crate::app::RepeatMode,
     liked: Option<bool>,
     current_track: Option<&crate::library::models::Track>,
+    preparing: bool,
+    spinner_frame: usize,
 ) -> Element<'a, Message> {
     let play_icon = match state {
         PlaybackState::Playing => icons::ICON_PAUSE,
@@ -77,17 +79,36 @@ pub fn playback_controls<'a>(
             iced::widget::tooltip::Position::Bottom,
         )
         .into(),
-        // Play / Pause
-        tooltip(
-            icon_btn(play_icon, Message::PlayPause),
-            tip(if *state == PlaybackState::Playing {
-                "Pause"
-            } else {
-                "Play"
-            }),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .into(),
+    ];
+
+    // While Webby prepares a track the transport shows the same braille pulse
+    // OpenCode uses in its tab title, so the wait reads as work rather than a
+    // dead play button. It is not clickable; it becomes play/pause on finish.
+    if preparing {
+        row_children.push(
+            tooltip(
+                container(crate::ui::spinner::icon(spinner_frame, 30.0)).padding([8, 20]),
+                tip("Preparing audio…"),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+        );
+    } else {
+        row_children.push(
+            tooltip(
+                icon_btn(play_icon, Message::PlayPause),
+                tip(if *state == PlaybackState::Playing {
+                    "Pause"
+                } else {
+                    "Play"
+                }),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+        );
+    }
+
+    row_children.extend([
         // Next
         tooltip(
             icon_btn(icons::ICON_NEXT, Message::NextTrack),
@@ -125,7 +146,7 @@ pub fn playback_controls<'a>(
             iced::widget::tooltip::Position::Bottom,
         )
         .into(),
-    ];
+    ]);
 
     if let (Some(is_liked), Some(track)) = (liked, current_track) {
         // Add to Playlist

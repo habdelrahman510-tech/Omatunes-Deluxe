@@ -478,6 +478,7 @@ impl AppState {
         let token = self.online_token.wrapping_add(1);
         self.online_token = token;
         self.online_busy = true;
+        self.online_preparing = Some(token);
         self.online_status = "Preparing audio…".into();
         let settings = crate::config::get().online_settings();
         Task::perform(
@@ -539,6 +540,7 @@ impl AppState {
         let token = self.online_token.wrapping_add(1);
         self.online_token = token;
         self.online_busy = true;
+        self.online_downloading = Some((token, result.video_id.clone()));
         self.online_status = format!("Downloading {}…", result.title);
         let settings = crate::config::get().online_settings();
         Task::perform(

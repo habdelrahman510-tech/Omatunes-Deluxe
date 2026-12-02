@@ -13,6 +13,8 @@ credited in [README.md](README.md).
 - Webby results support ↑/↓ navigation, Enter/double-click playback, and a ⋮ menu on each row holding Play, Queue, Play next, Save, Download, Radio and Artist page. Next/Previous now cycle every result in the visible Search/History/collection area instead of only the prepared download window; the queue panel cycles the whole play queue.
 - A resizable rounded lyrics popup opened from the Lyrics tab, with larger type and Escape-to-close.
 - **Webby Download** now saves a real library track: audio with embedded artwork and lyrics, Webby genre/album tags, a safe `Artist - Title [video-id]` filename, and an immediate rescan so shuffle, likes, play counts, queue, MPRIS and the tag editor all work on it like any local file.
+- A shared braille loading pulse — the same cadence OpenCode shows in its tab title — now replaces the transport play/pause button while Webby prepares a track and fills the middle of the large Webby area while a search has nothing to show yet. It disappears the moment playback starts or results arrive.
+- Downloads carry their own busy signature: a green braille pulse with a down arrow and a **DL** tag on that result's row, so fetching a file never looks like ordinary loading. The completion notification follows as before.
 
 ### Changed
 

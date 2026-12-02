@@ -212,7 +212,44 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
         tooltip::Position::Left,
     );
 
-    let mut item = column![row![select, more].spacing(4).align_y(Alignment::Center)].spacing(4);
+    let downloading = state
+        .online_downloading
+        .as_ref()
+        .is_some_and(|(_, id)| id == &result.video_id);
+
+    let mut line = row![select].spacing(4).align_y(Alignment::Center);
+    if downloading {
+        // Downloading wears a green arrow pulse and a DL tag, clearly different
+        // from the accent search/prepare spinner, and it stays on this row.
+        line = line.push(tooltip(
+            container(
+                row![
+                    crate::ui::spinner::download_icon(state.spinner_frame, 12.0),
+                    text("DL")
+                        .size(10)
+                        .font(crate::ui::icons::UI_FONT_BOLD)
+                        .color(theme::green()),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(theme::mantle())),
+                border: iced::Border {
+                    color: theme::green(),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            }),
+            text("Downloading to your library").size(11),
+            tooltip::Position::Left,
+        ));
+    }
+    line = line.push(more);
+
+    let mut item = column![line].spacing(4);
     if menu_open {
         item = item.push(row_menu(index));
     }
@@ -324,6 +361,61 @@ fn collection_list(state: &AppState, limit: usize) -> Option<Element<'_, Message
     Some(collections.into())
 }
 
+/// Status line that gains the shared braille pulse while Webby is working.
+fn webby_status<'a>(state: &AppState) -> Element<'a, Message> {
+    let mut line = row![].spacing(6).align_y(Alignment::Center);
+    if state.online_busy {
+        line = line.push(crate::ui::spinner::icon(state.spinner_frame, 11.0));
+    }
+    line = line.push(
+        text(state.online_status.clone())
+            .size(11)
+            .color(if state.online_busy {
+                theme::accent()
+            } else {
+                theme::subtext()
+            }),
+    );
+    line.into()
+}
+
+/// A big centered pulse for the large Webby area while a search or preparation
+/// would otherwise leave nothing but a status string on screen.
+fn busy_body<'a>(state: &AppState) -> iced::widget::Column<'a, Message> {
+    let preparing = state.online_preparing.is_some();
+    column![
+        crate::ui::spinner::icon(state.spinner_frame, 34.0),
+        text(if preparing {
+            "Preparing audio…".to_string()
+        } else {
+            state.online_status.clone()
+        })
+        .size(13)
+        .color(theme::subtext()),
+    ]
+    .spacing(14)
+    .align_x(Alignment::Center)
+}
+
+fn busy_panel<'a>(state: &AppState) -> Element<'a, Message> {
+    container(busy_body(state))
+        .width(Length::Fill)
+        .padding([40, 20])
+        .center_x(Length::Fill)
+        .into()
+}
+
+/// Same pulse laid over an existing result list, so preparing a track from a
+/// populated search still shows it in the middle of the large area.
+fn busy_overlay<'a>(state: &AppState) -> Element<'a, Message> {
+    container(busy_body(state))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
+
 /// Far-right launcher. The main area owns the large result list.
 fn launcher(state: &AppState) -> Element<'_, Message> {
     let header = row![
@@ -341,13 +433,7 @@ fn launcher(state: &AppState) -> Element<'_, Message> {
 
     let content = column![
         header,
-        text(state.online_status.clone())
-            .size(11)
-            .color(if state.online_busy {
-                theme::accent()
-            } else {
-                theme::subtext()
-            }),
+        webby_status(state),
         search_row(state),
         import_row(state),
         mode_row(state, true),
@@ -382,13 +468,7 @@ fn main_view(state: &AppState) -> Element<'_, Message> {
                 .size(22)
                 .font(crate::ui::icons::UI_FONT_BOLD)
                 .color(theme::text()),
-            text(state.online_status.clone())
-                .size(12)
-                .color(if state.online_busy {
-                    theme::accent()
-                } else {
-                    theme::subtext()
-                }),
+            webby_status(state),
         ]
         .spacing(2)
         .width(Length::Fill),
@@ -409,25 +489,39 @@ fn main_view(state: &AppState) -> Element<'_, Message> {
         rows = rows.push(result_row(state, index, false));
     }
     if state.online_results.is_empty() {
-        rows = rows.push(
-            container(
-                text(
-                    "Use the Webby launcher on the right to search, import a URL, or open History.",
+        if state.online_busy || state.online_preparing.is_some() {
+            // Searching or preparing: the large area shows the pulse rather
+            // than a dead list with a status line buried in the header.
+            rows = rows.push(busy_panel(state));
+        } else {
+            rows = rows.push(
+                container(
+                    text(
+                        "Use the Webby launcher on the right to search, import a URL, or open History.",
+                    )
+                    .size(12)
+                    .color(theme::overlay0()),
                 )
-                .size(12)
-                .color(theme::overlay0()),
-            )
-            .width(Length::Fill)
-            .padding(20),
-        );
+                .width(Length::Fill)
+                .padding(20),
+            );
+        }
     }
 
-    content = content.push(
-        scrollable(rows)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .id(scrollable::Id::new("online_results_scroll")),
-    );
+    let list: Element<'_, Message> = scrollable(rows)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .id(scrollable::Id::new("online_results_scroll"))
+        .into();
+
+    // Preparing from a populated search keeps the rows and lays the pulse over
+    // them; an empty area shows the pulse directly.
+    let list = if state.online_preparing.is_some() && !state.online_results.is_empty() {
+        iced::widget::stack![list, busy_overlay(state)].into()
+    } else {
+        list
+    };
+    content = content.push(list);
 
     container(content)
         .width(Length::Fill)

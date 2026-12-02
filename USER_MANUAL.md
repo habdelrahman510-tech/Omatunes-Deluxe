@@ -242,6 +242,8 @@ Single-click selects a result; **double-click plays it**, as does **Enter** on t
 
 History and prepared Webby tracks are stored Omatunes-natively in `~/.config/omatunes/online.json` and shown under **History**. Nothing is read from Drift or any other app. That prepared-track record lets Omatunes restore the last Webby track and queue after a restart without treating the streaming cache as part of the music library. Cached artwork, lyrics and audio are kept together: a Webby track keeps its sleeve across restarts, including the last track restored at launch. A missing or half-finished cache file is skipped quietly instead of being sent to the audio engine. The streaming cache is capped by **Settings → Webby → Streaming cache files**; it keeps the newest audio files and the current/queued Webby tracks with their artwork, pruning the rest after a successful cache download.
 
+While Webby is fetching a track, the transport's play/pause button becomes a braille loading pulse (the same spinner OpenCode shows in its tab title) and returns to play/pause as soon as the track starts. A search with nothing to show yet puts that pulse in the middle of the large Webby area instead of leaving only a status line. Downloads are deliberately different: the row being downloaded shows a green braille pulse with a down arrow and a **DL** tag, followed by the usual completion notification.
+
 ### Settings
 
 **Settings → Webby** controls:

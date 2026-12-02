@@ -515,6 +515,8 @@ pub enum Message {
     ShowPreviousAchievements,
     AchievementsSearchChanged(String),
     Noop,
+    /// Advance the shared busy spinner one frame.
+    SpinnerTick,
 
     OpenSettings,
     CloseSettings,
@@ -861,6 +863,13 @@ pub struct AppState {
     pub online_busy: bool,
     pub online_token: u64,
     pub online_last_click: Option<(usize, std::time::Instant)>,
+    /// Shared braille spinner cadence, advanced while any slow work is live.
+    pub spinner_frame: usize,
+    /// Token of the track currently being prepared for playback. The transport
+    /// button shows a spinner instead of play/pause for exactly this long.
+    pub online_preparing: Option<u64>,
+    /// Token and video id of the result being downloaded to the music folder.
+    pub online_downloading: Option<(u64, String)>,
 
     // Omatunes enhancements
     pub dragging_queue_index: Option<usize>,
@@ -1204,6 +1213,9 @@ impl AppState {
             online_busy: false,
             online_token: 0,
             online_last_click: None,
+            spinner_frame: 0,
+            online_preparing: None,
+            online_downloading: None,
             dragging_queue_index: None,
             dragging_playlist_sidebar: None,
             dragging_track_index: None,
@@ -6041,6 +6053,11 @@ impl AppState {
                 intent,
                 result,
             } => {
+                // A newer search may have overtaken this task; clear our own
+                // spinner before the token check so it can never stick on.
+                if self.online_preparing == Some(token) {
+                    self.online_preparing = None;
+                }
                 if !online::is_current_token(token, self.online_token) {
                     return Task::none();
                 }
@@ -6120,6 +6137,13 @@ impl AppState {
                 Task::none()
             }
             Message::OnlineDownloadFinished { token, result } => {
+                if self
+                    .online_downloading
+                    .as_ref()
+                    .is_some_and(|(t, _)| *t == token)
+                {
+                    self.online_downloading = None;
+                }
                 if !online::is_current_token(token, self.online_token) {
                     return Task::none();
                 }
@@ -6370,6 +6394,11 @@ impl AppState {
             }
 
             Message::Noop => Task::none(),
+
+            Message::SpinnerTick => {
+                self.spinner_frame = self.spinner_frame.wrapping_add(1);
+                Task::none()
+            }
 
             Message::SelectArtistFromBreakdown(artist) => {
                 self.breakdown_song_view = Some(("Artist".to_string(), artist));
@@ -8971,6 +9000,13 @@ impl AppState {
                 iced::time::every(Duration::from_millis(16))
                     .map(|_| Message::GroupByAnimationTick(std::time::Instant::now())),
             );
+        }
+
+        // One shared pulse for every busy surface: Webby search depth, audio
+        // preparation and downloads. It stops as soon as all of them are idle.
+        if self.online_busy || self.online_preparing.is_some() || self.online_downloading.is_some()
+        {
+            subs.push(iced::time::every(Duration::from_millis(90)).map(|_| Message::SpinnerTick));
         }
 
         Subscription::batch(subs)
