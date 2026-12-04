@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Omatunes</string>
+    <string name="library">Library</string>
+    <string name="now_playing">Now Playing</string>
+    <string name="settings">Settings</string>
+</resources>

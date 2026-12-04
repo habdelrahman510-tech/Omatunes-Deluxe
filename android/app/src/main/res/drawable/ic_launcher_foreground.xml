@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Vinyl disc: outer ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#D7B46C"
+        android:strokeWidth="2.4"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26" />
+    <!-- Groove -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B9A766"
+        android:strokeWidth="1.2"
+        android:pathData="M54,34 A20,20 0 1,1 53.99,34" />
+    <!-- Label -->
+    <path
+        android:fillColor="#D7B46C"
+        android:pathData="M54,48 A6,6 0 1,1 53.99,48" />
+    <!-- Spindle -->
+    <path
+        android:fillColor="#242326"
+        android:pathData="M54,51.4 A2.6,2.6 0 1,1 53.99,51.4" />
+</vector>

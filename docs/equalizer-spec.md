@@ -521,3 +521,33 @@ db field is additive, so no migration is needed.
 5. **Visualizer** — [post-EQ], so the spectrum shows what you hear.
 6. **Scope** — [one global curve].
 7. **Easy Effects install** — not required for v1; only relevant when the bridge is built.
+
+---
+
+## 14. Android addendum — sixteen graphic bands and a parametric mode
+
+The phone UI has its own authoritative reconstruction spec, and that spec shows sixteen
+graphic sliders (25 Hz → 16 kHz) and independently adjustable parametric bands (frequency,
+gain, Q, filter shape, channel). The engine contract above stays valid for the desktop;
+the Android build reconciles the two without forking the preset format.
+
+- **Desktop remains the ten-band contract.** `BAND_COUNT = 10`, the same ISO frequencies and
+  Q 1.414 are unchanged, and every Android preset still writes `bands_db` as its ten-band
+  projection.
+- **Android Graphic mode** runs sixteen RBJ peaking biquads at the reference frequencies
+  `25, 38, 59, 91, 140, 220, 330, 510, 780, 1200, 1900, 2900, 4400, 6800, 10500, 16000 Hz`,
+  fixed Q 1.414. A ten-band preset is interpolated onto sixteen bands in log-frequency space.
+- **Android Parametric mode** runs up to eight bands, each with its own frequency, gain, Q,
+  shape (peak / low shelf / high shelf) and channel (stereo / left / right). Q 1.414 remains
+  the default for a new peak band, but it is a control, not a constant.
+- **Shared file format.** Presets always carry `bands_db` (10 floats) for the desktop, plus
+  optional additive fields: `graphic_bands` (16 floats), `mode`, and `parametric` (array of
+  `{freq_hz, gain_db, q, type, channel, enabled}`). Unknown keys are ignored, so either
+  build can read the other's file.
+- **DSP invariants are unchanged**: 20 ms per-sample gain ramp, soft-knee limiter at 0.9,
+  bit-exact bypass once the wet signal reaches zero, and a 5 ms dry/wet crossfade. Changing
+  filter topology (Graphic ↔ Parametric, adding a band) fades to dry, swaps, and fades back,
+  so a mode change does not click.
+- **Response graph.** `EqResponse` computes the drawn curve from the same biquad
+  coefficients the audio path uses, including the tone shelves and preamp, so the picture
+  cannot disagree with what is heard.
