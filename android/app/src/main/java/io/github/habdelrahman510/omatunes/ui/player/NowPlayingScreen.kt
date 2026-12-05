@@ -1,5 +1,6 @@
 package io.github.habdelrahman510.omatunes.ui.player
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,12 +20,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -62,9 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import io.github.habdelrahman510.omatunes.data.TrackStats
 import io.github.habdelrahman510.omatunes.playback.PlayerUiState
-import io.github.habdelrahman510.omatunes.ui.components.progressFraction
 import io.github.habdelrahman510.omatunes.ui.components.TrackArtwork
 import io.github.habdelrahman510.omatunes.ui.components.formatDuration
+import io.github.habdelrahman510.omatunes.ui.components.progressFraction
 import io.github.habdelrahman510.omatunes.ui.theme.AccentGold
 import io.github.habdelrahman510.omatunes.ui.theme.Charcoal
 import io.github.habdelrahman510.omatunes.ui.theme.CharcoalRaised
@@ -73,6 +74,10 @@ import io.github.habdelrahman510.omatunes.ui.theme.TextPrimary
 import io.github.habdelrahman510.omatunes.ui.theme.TextSecondary
 import io.github.habdelrahman510.omatunes.ui.theme.TrackUnplayed
 
+/**
+ * §3: top toolbar, centred metadata, dominant artwork, one-row timeline, transport
+ * flanked by shuffle and repeat, and the secondary queue/chevron actions at the foot.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
@@ -96,36 +101,44 @@ fun NowPlayingScreen(
 
     val liked = state.mediaId?.let { stats[it]?.liked } == true
     val fraction = scrubFraction ?: state.progressFraction
+    val actionTint = AccentGold.copy(alpha = 0.86f)
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .safeDrawingPadding()
-            .padding(horizontal = 20.dp),
+            .safeDrawingPadding(),
     ) {
+        // §3.2 — one compact row, X at the left, three actions at the right.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp),
+                .height(52.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onClose) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextSecondary)
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = actionTint, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = onToggleLike) {
                 Icon(
                     imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (liked) "Unlike" else "Like",
-                    tint = if (liked) AccentGold else TextSecondary,
+                    tint = if (liked) AccentGold else actionTint,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(onClick = { showQueue = true }) {
-                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Queue", tint = TextSecondary)
+                Icon(
+                    Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Queue",
+                    tint = actionTint,
+                    modifier = Modifier.size(20.dp),
+                )
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = TextSecondary)
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = actionTint, modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
@@ -139,30 +152,22 @@ fun NowPlayingScreen(
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
 
-        TrackArtwork(
-            artUri = state.artworkUri,
-            cornerRadius = 14.dp,
-            modifier = Modifier
-                .fillMaxWidth(0.78f)
-                .aspectRatio(1f)
-                .align(Alignment.CenterHorizontally),
-        )
-
-        Spacer(Modifier.height(28.dp))
-
+        // §3.3 — title, album, artist, tightly grouped and centred.
         Text(
             text = state.title.ifBlank { "Nothing playing" },
-            color = TextPrimary,
-            fontSize = 23.sp,
+            color = AccentGold,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             text = state.album.ifBlank { " " },
             color = TextSecondary,
@@ -170,94 +175,115 @@ fun NowPlayingScreen(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
         )
         Text(
             text = state.artist.ifBlank { " " },
             color = TextMuted,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
         )
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.weight(1f))
 
+        // §3.4 — the centrepiece, 75–78 % of the content width.
+        TrackArtwork(
+            artUri = state.artworkUri,
+            cornerRadius = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .aspectRatio(1f)
+                .align(Alignment.CenterHorizontally),
+        )
+
+        Spacer(Modifier.weight(1f))
+
+        // §3.5 — current time left, slider centre, total duration right.
         val sliderState = remember { SliderState(value = fraction) }
         LaunchedEffect(fraction) {
             if (!sliderState.isDragging) sliderState.value = fraction
         }
-        Slider(
-            state = sliderState,
-            onValueChange = { scrubFraction = it },
-            onValueChangeFinished = {
-                onSeek(sliderState.value)
-                scrubFraction = null
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = AccentGold,
-                activeTrackColor = AccentGold,
-                inactiveTrackColor = TrackUnplayed,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(formatDuration((state.durationMs * fraction).toLong()), color = TextMuted, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f))
-            Text(formatDuration(state.durationMs), color = TextMuted, fontSize = 11.sp)
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            IconButton(onClick = onPrevious, enabled = state.hasPrevious) {
-                Icon(
-                    Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = if (state.hasPrevious) TextPrimary else TrackUnplayed,
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-            Spacer(Modifier.width(24.dp))
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(AccentGold)
-                    .clickable(onClick = onPlayPause),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Pause" else "Play",
-                    tint = Charcoal,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-            Spacer(Modifier.width(24.dp))
-            IconButton(onClick = onNext, enabled = state.hasNext) {
-                Icon(
-                    Icons.Rounded.SkipNext,
-                    contentDescription = "Next",
-                    tint = if (state.hasNext) TextPrimary else TrackUnplayed,
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatDuration((state.durationMs * fraction).toLong()),
+                color = TextMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.width(38.dp),
+            )
+            Slider(
+                state = sliderState,
+                onValueChange = { scrubFraction = it },
+                onValueChangeFinished = {
+                    onSeek(sliderState.value)
+                    scrubFraction = null
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = AccentGold,
+                    activeTrackColor = AccentGold,
+                    inactiveTrackColor = TrackUnplayed,
+                ),
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(AccentGold),
+                    )
+                },
+                track = { slider ->
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    ) {
+                        val h = size.height
+                        val radius = androidx.compose.ui.geometry.CornerRadius(h / 2f)
+                        drawRoundRect(
+                            color = TrackUnplayed,
+                            size = size,
+                            cornerRadius = radius,
+                        )
+                        drawRoundRect(
+                            color = AccentGold,
+                            size = androidx.compose.ui.geometry.Size(size.width * slider.value, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp),
+            )
+            Text(
+                text = formatDuration(state.durationMs),
+                color = TextMuted,
+                fontSize = 10.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(38.dp),
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // §3.6 — shuffle | previous | play | next | repeat, play slightly more prominent.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             IconButton(onClick = onToggleShuffle) {
                 Icon(
@@ -267,15 +293,77 @@ fun NowPlayingScreen(
                     modifier = Modifier.size(20.dp),
                 )
             }
+            IconButton(onClick = onPrevious, enabled = state.hasPrevious) {
+                Icon(
+                    Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = if (state.hasPrevious) TextPrimary else TrackUnplayed,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(AccentGold)
+                    .clickable(onClick = onPlayPause),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (state.isPlaying) "Pause" else "Play",
+                    tint = Charcoal,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            IconButton(onClick = onNext, enabled = state.hasNext) {
+                Icon(
+                    Icons.Rounded.SkipNext,
+                    contentDescription = "Next",
+                    tint = if (state.hasNext) TextPrimary else TrackUnplayed,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
             IconButton(onClick = onCycleRepeat) {
                 Icon(
-                    imageVector = when (state.repeatMode) {
-                        Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne
-                        else -> Icons.Rounded.Repeat
+                    imageVector = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+                        Icons.Rounded.RepeatOne
+                    } else {
+                        Icons.Rounded.Repeat
                     },
                     contentDescription = "Repeat",
                     tint = if (state.repeatMode != Player.REPEAT_MODE_OFF) AccentGold else TextMuted,
                     modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // The reference's secondary queue/list and downward-chevron actions.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { showQueue = true }) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Open queue",
+                    tint = actionTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(28.dp))
+            IconButton(onClick = onClose) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Minimise player",
+                    tint = actionTint,
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }

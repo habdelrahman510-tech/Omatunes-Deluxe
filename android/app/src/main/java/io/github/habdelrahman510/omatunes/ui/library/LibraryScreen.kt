@@ -1,6 +1,8 @@
 package io.github.habdelrahman510.omatunes.ui.library
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,23 +14,39 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,8 +58,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.habdelrahman510.omatunes.data.Track
@@ -49,18 +78,25 @@ import io.github.habdelrahman510.omatunes.playback.PlayerUiState
 import io.github.habdelrahman510.omatunes.ui.components.CompactTrackRow
 import io.github.habdelrahman510.omatunes.ui.components.SectionHeader
 import io.github.habdelrahman510.omatunes.ui.theme.AccentGold
+import io.github.habdelrahman510.omatunes.ui.theme.Charcoal
 import io.github.habdelrahman510.omatunes.ui.theme.CharcoalRaised
 import io.github.habdelrahman510.omatunes.ui.theme.TextMuted
 import io.github.habdelrahman510.omatunes.ui.theme.TextPrimary
 import io.github.habdelrahman510.omatunes.ui.theme.TextSecondary
 import io.github.habdelrahman510.omatunes.ui.theme.TrackUnplayed
 
+/** The library's top-level sections, mirroring the icon strip in §2.2. */
+private enum class LibraryTab { NEW, SONGS, ARTISTS, ALBUMS, LIKED }
+
 @Composable
 fun LibraryScreen(
     uiState: LibraryUiState,
     playerState: PlayerUiState,
+    likedKeys: Set<String>,
     onOpenNowPlaying: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
+    onEnqueue: (List<Track>) -> Unit,
+    onToggleLike: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
@@ -68,7 +104,9 @@ fun LibraryScreen(
 ) {
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(LibraryTab.NEW) }
     var expanded by remember { mutableStateOf(false) }
+    var actionsTrack by remember { mutableStateOf<Track?>(null) }
 
     val filtered = remember(query, uiState.tracks) {
         val q = query.trim()
@@ -84,107 +122,248 @@ fun LibraryScreen(
             .fillMaxSize()
             .safeDrawingPadding(),
     ) {
-        LibraryToolbar(
-            searching = searching,
-            query = query,
-            onQueryChange = { query = it },
-            onToggleSearch = {
-                searching = !searching
-                if (!searching) query = ""
-            },
-            onOpenSettings = onOpenSettings,
-            onRefresh = onRefresh,
-        )
+        if (searching) {
+            SearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                onClose = {
+                    searching = false
+                    query = ""
+                },
+            )
+        } else {
+            LibraryNavigationStrip(
+                selected = tab,
+                onSelect = { tab = it },
+                onNowPlaying = onOpenNowPlaying,
+                onSearch = { searching = true },
+                onRefresh = onRefresh,
+                onOpenSettings = onOpenSettings,
+            )
+        }
 
         when {
             uiState.needsPermission -> PermissionPrompt(onRequestPermission = onRequestPermission)
             uiState.loading && uiState.tracks.isEmpty() -> LoadingState()
             uiState.tracks.isEmpty() -> EmptyState(onRefresh = onRefresh)
-            searching && query.isNotBlank() -> SearchResults(
+            searching -> SearchResults(
                 results = filtered,
+                query = query,
                 playerState = playerState,
                 onPlay = onPlay,
+                onOverflow = { actionsTrack = it },
             )
+
             else -> LibraryContent(
                 uiState = uiState,
                 playerState = playerState,
+                tab = tab,
                 expanded = expanded,
                 onToggleExpanded = { expanded = !expanded },
                 onPlay = onPlay,
+                onOverflow = { actionsTrack = it },
             )
+        }
+    }
+
+    actionsTrack?.let { track ->
+        TrackActionsSheet(
+            track = track,
+            liked = track.key in likedKeys,
+            onPlay = {
+                onPlay(uiState.tracks, uiState.tracks.indexOf(track))
+                actionsTrack = null
+            },
+            onEnqueue = {
+                onEnqueue(listOf(track))
+                actionsTrack = null
+            },
+            onToggleLike = {
+                onToggleLike(track.key)
+                actionsTrack = null
+            },
+            onDismiss = { actionsTrack = null },
+        )
+    }
+}
+
+/**
+ * §2.2: the distinctive horizontal strip. Hamburger at the extreme left, then the
+ * monochrome silhouettes from the reference, with a final small action at the far right.
+ */
+@Composable
+private fun LibraryNavigationStrip(
+    selected: LibraryTab,
+    onSelect: (LibraryTab) -> Unit,
+    onNowPlaying: () -> Unit,
+    onSearch: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box {
+            StripIcon(
+                contentDescription = "Menu",
+                selected = false,
+                onClick = { menuOpen = true },
+            ) {
+                Icon(
+                    Icons.Rounded.Menu,
+                    contentDescription = null,
+                    tint = TextPrimary.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = CharcoalRaised,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Rescan library", color = TextPrimary) },
+                    onClick = {
+                        menuOpen = false
+                        onRefresh()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextSecondary)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Settings", color = TextPrimary) },
+                    onClick = {
+                        menuOpen = false
+                        onOpenSettings()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, tint = TextSecondary)
+                    },
+                )
+            }
+        }
+
+        StripIcon("Artists", selected == LibraryTab.ARTISTS, { onSelect(LibraryTab.ARTISTS) }) {
+            Icon(Icons.Rounded.Person, null, tint = stripTint(selected == LibraryTab.ARTISTS), modifier = Modifier.size(18.dp))
+        }
+        StripIcon("Albums", selected == LibraryTab.ALBUMS, { onSelect(LibraryTab.ALBUMS) }) {
+            Icon(Icons.Rounded.Album, null, tint = stripTint(selected == LibraryTab.ALBUMS), modifier = Modifier.size(18.dp))
+        }
+        StripIcon("Songs", selected == LibraryTab.SONGS, { onSelect(LibraryTab.SONGS) }) {
+            Icon(Icons.Rounded.MusicNote, null, tint = stripTint(selected == LibraryTab.SONGS), modifier = Modifier.size(18.dp))
+        }
+        StripIcon("New songs", selected == LibraryTab.NEW, { onSelect(LibraryTab.NEW) }) {
+            Icon(Icons.Rounded.AutoAwesome, null, tint = stripTint(selected == LibraryTab.NEW), modifier = Modifier.size(18.dp))
+        }
+        StripIcon("Now playing", false, onNowPlaying) {
+            MediaGlyph(tint = stripTint(false))
+        }
+        StripIcon("Liked", selected == LibraryTab.LIKED, { onSelect(LibraryTab.LIKED) }) {
+            Icon(Icons.Rounded.Star, null, tint = stripTint(selected == LibraryTab.LIKED), modifier = Modifier.size(18.dp))
+        }
+        StripIcon("Search", false, onSearch) {
+            Icon(Icons.Rounded.Search, null, tint = stripTint(false), modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
-private fun LibraryToolbar(
-    searching: Boolean,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onToggleSearch: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onRefresh: () -> Unit,
+private fun stripTint(selected: Boolean): Color =
+    if (selected) AccentGold else TextPrimary.copy(alpha = 0.86f)
+
+@Composable
+private fun StripIcon(
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
 ) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = contentDescription, onClick = onClick)
+            .semantics {
+                this.contentDescription = contentDescription
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+/** The small rectangular media symbol: outlined rounded rectangle with a play mark. */
+@Composable
+private fun MediaGlyph(tint: Color) {
+    Canvas(Modifier.size(19.dp)) {
+        val stroke = 1.3.dp.toPx()
+        val w = size.width
+        val h = size.height
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(stroke / 2f, h * 0.16f),
+            size = Size(w - stroke, h * 0.68f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
+            style = Stroke(width = stroke),
+        )
+        val triangle = Path().apply {
+            moveTo(w * 0.40f, h * 0.34f)
+            lineTo(w * 0.40f, h * 0.66f)
+            lineTo(w * 0.62f, h * 0.50f)
+            close()
+        }
+        drawPath(triangle, color = tint)
+    }
+}
+
+@Composable
+private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = 12.dp),
+            .height(50.dp)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (searching) {
-            val textState = rememberTextFieldState(query)
-            LaunchedEffect(query) {
-                if (textState.text.toString() != query) {
-                    textState.edit { replace(0, length, query) }
-                }
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        val textState = rememberTextFieldState(query)
+        LaunchedEffect(query) {
+            if (textState.text.toString() != query) {
+                textState.edit { replace(0, length, query) }
             }
-            LaunchedEffect(textState) {
-                snapshotFlow { textState.text.toString() }.collect(onQueryChange)
-            }
-            BasicTextField(
-                state = textState,
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                ),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(AccentGold),
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                decorator = { innerTextField ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (textState.text.isEmpty()) {
-                            Text("Search songs, artists, albums", color = TextMuted, fontSize = 15.sp)
-                        }
-                        innerTextField()
+        }
+        LaunchedEffect(textState) {
+            snapshotFlow { textState.text.toString() }.collect(onQueryChange)
+        }
+        BasicTextField(
+            state = textState,
+            textStyle = androidx.compose.ui.text.TextStyle(color = TextPrimary, fontSize = 14.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(AccentGold),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 10.dp),
+            decorator = { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (textState.text.isEmpty()) {
+                        Text("Search songs, artists, albums", color = TextMuted, fontSize = 14.sp)
                     }
-                },
-            )
-            IconButton(onClick = onToggleSearch) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close search", tint = TextSecondary)
-            }
-        } else {
-            Text(
-                text = "Omatunes",
-                color = TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 8.dp),
-            )
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Rescan library", tint = TextSecondary)
-            }
-            IconButton(onClick = onToggleSearch) {
-                Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextSecondary)
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = TextSecondary)
-            }
+                    innerTextField()
+                }
+            },
+        )
+        IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "Close search", tint = TextSecondary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -193,81 +372,231 @@ private fun LibraryToolbar(
 private fun LibraryContent(
     uiState: LibraryUiState,
     playerState: PlayerUiState,
+    tab: LibraryTab,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
+    onOverflow: (Track) -> Unit,
 ) {
     val newSongs = if (expanded) uiState.tracks.take(EXPANDED_LIMIT) else uiState.newSongs
+    val byArtist = remember(uiState.tracks) {
+        uiState.tracks
+            .groupBy { it.artist.ifBlank { "Unknown artist" } }
+            .toSortedMap()
+    }
+    val byAlbum = remember(uiState.tracks) {
+        uiState.tracks
+            .groupBy { it.album.ifBlank { "Unknown album" } }
+            .toSortedMap()
+    }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 96.dp),
+        contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        item {
-            SectionHeader(
-                title = "New Songs",
-                actionLabel = if (expanded) "Show less" else "View more",
-                onAction = onToggleExpanded,
-            )
-        }
-        items(newSongs, key = { "new-${it.key}" }) { track ->
-            CompactTrackRow(
-                track = track,
-                isCurrent = track.key == playerState.mediaId,
-                onClick = { onPlay(newSongs, newSongs.indexOf(track)) },
-            )
-        }
+        when (tab) {
+            LibraryTab.NEW -> {
+                item {
+                    SectionHeader(
+                        title = "New Songs",
+                        actionLabel = if (expanded) "Show less" else "View more",
+                        onAction = onToggleExpanded,
+                    )
+                }
+                rows(newSongs, playerState, onPlay, onOverflow, prefix = "new")
+                if (uiState.mostPlayed.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(12.dp))
+                        SectionHeader(title = "Most Played")
+                    }
+                    rows(uiState.mostPlayed, playerState, onPlay, onOverflow, prefix = "top")
+                }
+            }
 
-        if (uiState.mostPlayed.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(12.dp))
-                SectionHeader(title = "Most Played")
+            LibraryTab.SONGS -> {
+                item { SectionHeader(title = "Songs") }
+                rows(uiState.tracks, playerState, onPlay, onOverflow, prefix = "song")
             }
-            items(uiState.mostPlayed, key = { "top-${it.key}" }) { track ->
-                CompactTrackRow(
-                    track = track,
-                    isCurrent = track.key == playerState.mediaId,
-                    onClick = { onPlay(uiState.mostPlayed, uiState.mostPlayed.indexOf(track)) },
-                )
-            }
-        }
 
-        if (uiState.liked.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(12.dp))
-                SectionHeader(title = "Liked")
+            LibraryTab.LIKED -> {
+                item { SectionHeader(title = "Liked") }
+                if (uiState.liked.isEmpty()) {
+                    item {
+                        EmptyNote("Nothing liked yet. Use a song's menu to add it here.")
+                    }
+                } else {
+                    rows(uiState.liked, playerState, onPlay, onOverflow, prefix = "liked")
+                }
             }
-            items(uiState.liked, key = { "liked-${it.key}" }) { track ->
-                CompactTrackRow(
-                    track = track,
-                    isCurrent = track.key == playerState.mediaId,
-                    onClick = { onPlay(uiState.liked, uiState.liked.indexOf(track)) },
-                )
+
+            LibraryTab.ARTISTS -> {
+                item { SectionHeader(title = "Artists") }
+                byArtist.forEach { (artist, tracks) ->
+                    item(key = "artist-$artist") {
+                        GroupHeader(
+                            title = artist,
+                            subtitle = if (tracks.size == 1) "1 song" else "${tracks.size} songs",
+                        )
+                    }
+                    rows(tracks, playerState, onPlay, onOverflow, prefix = "artist-$artist")
+                }
+            }
+
+            LibraryTab.ALBUMS -> {
+                item { SectionHeader(title = "Albums") }
+                byAlbum.forEach { (album, tracks) ->
+                    item(key = "album-$album") {
+                        GroupHeader(
+                            title = album,
+                            subtitle = tracks.first().artist.ifBlank { "" },
+                        )
+                    }
+                    rows(tracks, playerState, onPlay, onOverflow, prefix = "album-$album")
+                }
             }
         }
     }
 }
 
+private fun LazyListScope.rows(
+    tracks: List<Track>,
+    playerState: PlayerUiState,
+    onPlay: (List<Track>, Int) -> Unit,
+    onOverflow: (Track) -> Unit,
+    prefix: String,
+) {
+    items(tracks, key = { "$prefix-${it.key}" }) { track ->
+        CompactTrackRow(
+            track = track,
+            isCurrent = track.key == playerState.mediaId,
+            onClick = { onPlay(tracks, tracks.indexOf(track)) },
+            onOverflow = { onOverflow(track) },
+        )
+    }
+}
+
+@Composable
+private fun GroupHeader(title: String, subtitle: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+    ) {
+        Text(
+            text = title,
+            color = TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyNote(text: String) {
+    Text(
+        text = text,
+        color = TextMuted,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+}
+
 @Composable
 private fun SearchResults(
     results: List<Track>,
+    query: String,
     playerState: PlayerUiState,
     onPlay: (List<Track>, Int) -> Unit,
+    onOverflow: (Track) -> Unit,
 ) {
     if (results.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No matches", color = TextMuted, fontSize = 14.sp)
+            Text(
+                text = if (query.isBlank()) "Type to search" else "No matches",
+                color = TextMuted,
+                fontSize = 14.sp,
+            )
         }
         return
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-        items(results, key = { "search-${it.key}" }) { track ->
-            CompactTrackRow(
-                track = track,
-                isCurrent = track.key == playerState.mediaId,
-                onClick = { onPlay(results, results.indexOf(track)) },
-            )
-        }
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        rows(results, playerState, onPlay, onOverflow, prefix = "search")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrackActionsSheet(
+    track: Track,
+    liked: Boolean,
+    onPlay: () -> Unit,
+    onEnqueue: () -> Unit,
+    onToggleLike: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = CharcoalRaised,
+        contentColor = TextPrimary,
+    ) {
+        Text(
+            text = track.title,
+            color = TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        Text(
+            text = track.subtitle,
+            color = TextMuted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        ActionRow(Icons.Rounded.PlayArrow, "Play now", onPlay)
+        ActionRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue", onEnqueue)
+        ActionRow(
+            imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            label = if (liked) "Remove from liked" else "Add to liked",
+            onClick = onToggleLike,
+            tint = if (liked) AccentGold else TextSecondary,
+        )
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun ActionRow(
+    imageVector: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color = TextSecondary,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(imageVector, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = TextPrimary, fontSize = 14.sp)
     }
 }
 
@@ -297,10 +626,7 @@ private fun PermissionPrompt(onRequestPermission: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = onRequestPermission,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = AccentGold,
-                contentColor = io.github.habdelrahman510.omatunes.ui.theme.Charcoal,
-            ),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = Charcoal),
             shape = RoundedCornerShape(12.dp),
         ) {
             Text("Allow access", fontWeight = FontWeight.SemiBold)

@@ -15,12 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -75,7 +73,7 @@ fun TrackArtwork(
     }
 }
 
-/** Section heading with an optional "View more" action in the accent colour. */
+/** Section heading from the reference: 16 sp semibold, no card, optional text action. */
 @Composable
 fun SectionHeader(
     title: String,
@@ -86,13 +84,13 @@ fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
             color = TextPrimary,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
@@ -100,20 +98,20 @@ fun SectionHeader(
             Text(
                 text = actionLabel,
                 color = AccentGold,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onAction)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
             )
         }
     }
 }
 
 /**
- * The compact library row from the specification: 38 dp artwork, 6–8 dp radius,
- * 44–50 dp tall, title over subtitle.
+ * The compact library row from §2.3: 40 dp artwork, 7 dp radius, 46 dp tall,
+ * 13/11 sp text and a small overflow button on the right. No dividers, no card.
  */
 @Composable
 fun CompactTrackRow(
@@ -121,17 +119,22 @@ fun CompactTrackRow(
     modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
     onClick: () -> Unit = {},
+    onOverflow: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(46.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TrackArtwork(artUri = track.artUri, modifier = Modifier.size(38.dp))
-        Spacer(Modifier.width(12.dp))
+        TrackArtwork(
+            artUri = track.artUri,
+            cornerRadius = 7.dp,
+            modifier = Modifier.size(40.dp),
+        )
+        Spacer(Modifier.width(10.dp))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center,
@@ -139,108 +142,39 @@ fun CompactTrackRow(
             Text(
                 text = track.title,
                 color = if (isCurrent) AccentGold else TextPrimary,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = track.subtitle,
+                text = rowSubtitle(track),
                 color = TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = formatDuration(track.durationMs),
-            color = TextMuted,
-            fontSize = 11.sp,
-        )
-    }
-}
-
-/** Persistent mini-player shown above the navigation area. */
-@Composable
-fun MiniPlayer(
-    state: PlayerUiState,
-    onOpen: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(68.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(CharcoalRaised)
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TrackArtwork(artUri = state.artworkUri, modifier = Modifier.size(44.dp), cornerRadius = 8.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = state.title.ifBlank { "Nothing playing" },
-                color = TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = state.artist.ifBlank { state.album },
-                color = TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        MiniProgress(fraction = state.progressFraction, modifier = Modifier.width(36.dp))
-        Spacer(Modifier.width(8.dp))
-        IconButton(onClick = onTogglePlayPause) {
-            Icon(
-                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                tint = TextPrimary,
-            )
+        if (onOverflow != null) {
+            IconButton(onClick = onOverflow, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "More options for ${track.title}",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
 
-/** Two-pixel progress line; the spec's "thin slider" without a thumb. */
-@Composable
-private fun MiniProgress(fraction: Float, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .height(2.dp)
-            .clip(RoundedCornerShape(1.dp))
-            .background(TrackUnplayed),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .height(2.dp)
-                .background(AccentGold),
-        )
-    }
-}
+private fun rowSubtitle(track: Track): String = when {
+    track.artist.isNotBlank() && track.artist != "<unknown>" && track.album.isNotBlank() ->
+        "${track.artist} · ${track.album}"
 
-@Composable
-fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        color = TextPrimary,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = modifier,
-    )
-}
-
-@Composable
-fun MutedLabel(text: String, modifier: Modifier = Modifier, color: Color = TextMuted) {
-    Text(text = text, color = color, fontSize = 12.sp, modifier = modifier)
+    track.artist.isNotBlank() && track.artist != "<unknown>" -> track.artist
+    track.album.isNotBlank() -> track.album
+    else -> ""
 }
 
 /** mm:ss, used everywhere a duration is shown. */
@@ -258,37 +192,45 @@ fun formatDuration(ms: Long): String {
 }
 
 val PlayerUiState.progressFraction: Float
-    get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    get() = if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
 
-/** Row used by Settings and Equalizer for a label plus trailing content. */
+@Composable
+fun MutedLabel(text: String, modifier: Modifier = Modifier, color: Color = TextMuted) {
+    Text(text = text, color = color, fontSize = 12.sp, modifier = modifier)
+}
+
+/** A settings row: title, quiet subtitle, optional chevron or badge on the right. */
 @Composable
 fun SettingRow(
     title: String,
-    modifier: Modifier = Modifier,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, color = TextPrimary, fontSize = 15.sp)
-            if (subtitle != null) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     color = TextMuted,
-                    fontSize = 12.sp,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (trailing != null) {
-            trailing()
-        }
+        trailing?.invoke()
     }
 }

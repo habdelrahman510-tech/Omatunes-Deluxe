@@ -1,22 +1,16 @@
 package io.github.habdelrahman510.omatunes.ui
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import io.github.habdelrahman510.omatunes.OmatunesApplication
 import io.github.habdelrahman510.omatunes.playback.PlayerViewModel
-import io.github.habdelrahman510.omatunes.ui.components.MiniPlayer
 import io.github.habdelrahman510.omatunes.ui.library.LibraryScreen
 import io.github.habdelrahman510.omatunes.ui.library.LibraryViewModel
 import io.github.habdelrahman510.omatunes.ui.player.NowPlayingScreen
@@ -51,30 +45,19 @@ fun OmatunesApp(
         modifier = Modifier.fillMaxSize(),
     ) {
         composable(Routes.Library) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                LibraryScreen(
-                    uiState = libraryState,
-                    playerState = playerState,
-                    onOpenNowPlaying = { navController.navigate(Routes.NowPlaying) },
-                    onPlay = { tracks, index -> playerViewModel.play(tracks, index) },
-                    onOpenSettings = { navController.navigate(Routes.Settings) },
-                    onRequestPermission = onRequestPermission,
-                    onRefresh = libraryViewModel::refresh,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (playerState.hasItem) {
-                    MiniPlayer(
-                        state = playerState,
-                        onOpen = { navController.navigate(Routes.NowPlaying) },
-                        onTogglePlayPause = playerViewModel::togglePlayPause,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp)
-                            .navigationBarsPadding()
-                            .padding(bottom = 12.dp),
-                    )
-                }
-            }
+            LibraryScreen(
+                uiState = libraryState,
+                playerState = playerState,
+                likedKeys = stats.filterValues { it.liked }.keys,
+                onOpenNowPlaying = { navController.navigate(Routes.NowPlaying) },
+                onPlay = { tracks, index -> playerViewModel.play(tracks, index) },
+                onEnqueue = playerViewModel::enqueue,
+                onToggleLike = graph.stats::toggleLike,
+                onOpenSettings = { navController.navigate(Routes.Settings) },
+                onRequestPermission = onRequestPermission,
+                onRefresh = libraryViewModel::refresh,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         composable(Routes.NowPlaying) {
