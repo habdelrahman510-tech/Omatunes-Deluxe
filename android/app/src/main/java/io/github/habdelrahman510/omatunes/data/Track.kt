@@ -21,6 +21,8 @@ data class Track(
     val relativePath: String? = null,
     val absolutePath: String? = null,
     val artUri: String? = null,
+    /** Epoch millis when the file was added or last modified; drives "New Songs". */
+    val addedAtMs: Long = 0L,
 ) {
     val subtitle: String
         get() = when {

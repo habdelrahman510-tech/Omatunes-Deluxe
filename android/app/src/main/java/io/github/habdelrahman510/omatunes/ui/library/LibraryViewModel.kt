@@ -1,6 +1,7 @@
 package io.github.habdelrahman510.omatunes.ui.library
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.habdelrahman510.omatunes.OmatunesApplication
@@ -25,6 +26,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val graph = (application as OmatunesApplication).graph
     private val library = graph.library
 
+    val safRoots: StateFlow<List<String>> = library.safRoots
+
     val uiState: StateFlow<LibraryUiState> = combine(
         library.tracks,
         graph.stats.stats,
@@ -42,7 +45,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
-        LibraryUiState(needsPermission = !library.hasAudioPermission()),
+        LibraryUiState(needsPermission = library.needsPermission.value),
     )
 
     init {
@@ -56,6 +59,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun onPermissionResult(granted: Boolean) {
         library.refreshPermissionState()
         if (granted) refresh()
+    }
+
+    /** Folder grants work without the broad audio permission, so both paths rescan. */
+    fun addFolder(uri: Uri) {
+        library.addSafRoot(uri)
+        refresh()
+    }
+
+    fun removeFolder(uri: String) {
+        library.removeSafRoot(uri)
+        refresh()
     }
 
     fun isLiked(key: String): Boolean = graph.stats.statsFor(key).liked

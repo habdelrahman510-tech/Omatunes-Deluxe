@@ -1,23 +1,33 @@
 package io.github.habdelrahman510.omatunes.data
 
 import android.Manifest
-import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Reads the device audio index. SAF tree scanning is layered on top of this in a later phase;
- * MediaStore already covers Music/ which is where Webby downloads land.
+ * The library: MediaStore plus any folders the user has granted through SAF.
+ *
+ * The device library is the default source, but a folder grant is enough on its own, so
+ * the app remains usable when the broad audio permission is denied. Both sources are
+ * merged by absolute path, with MediaStore winning when they describe the same file.
  */
 class LibraryRepository(private val context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+    private val mediaStore = MediaStoreScanner(context)
+    private val safScanner = SafTreeScanner(context)
+    private val scanMutex = Mutex()
 
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
     val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
@@ -25,7 +35,12 @@ class LibraryRepository(private val context: Context) {
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
-    private val _needsPermission = MutableStateFlow(!hasAudioPermission())
+    private val _safRoots = MutableStateFlow(loadSafRoots())
+    val safRoots: StateFlow<List<String>> = _safRoots.asStateFlow()
+
+    private val _needsPermission = MutableStateFlow(
+        !hasAudioPermission() && _safRoots.value.isEmpty(),
+    )
     val needsPermission: StateFlow<Boolean> = _needsPermission.asStateFlow()
 
     fun hasAudioPermission(): Boolean {
@@ -38,82 +53,87 @@ class LibraryRepository(private val context: Context) {
     }
 
     fun refreshPermissionState() {
-        _needsPermission.value = !hasAudioPermission()
+        _needsPermission.value = !hasAudioPermission() && _safRoots.value.isEmpty()
     }
 
+    /** Adds a SAF tree the user picked, keeping the grant across reboots. */
+    fun addSafRoot(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val next = (_safRoots.value + uri.toString()).distinct()
+        persistRoots(next)
+        _safRoots.value = next
+        refreshPermissionState()
+    }
+
+    fun removeSafRoot(uri: String) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val next = _safRoots.value - uri
+        persistRoots(next)
+        _safRoots.value = next
+        refreshPermissionState()
+    }
+
+    /** Rebuilds the library. Overlapping calls serialise instead of racing. */
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        if (!hasAudioPermission()) {
-            _needsPermission.value = true
-            _loading.value = false
-            return@withContext
-        }
-        _needsPermission.value = false
-        _loading.value = true
-        try {
-            _tracks.value = queryMediaStore()
-        } finally {
-            _loading.value = false
-        }
-    }
+        scanMutex.withLock {
+            val roots = _safRoots.value.map(Uri::parse)
+            val canReadMedia = hasAudioPermission()
+            _needsPermission.value = !canReadMedia && roots.isEmpty()
+            if (!canReadMedia && roots.isEmpty()) {
+                _loading.value = false
+                return@withLock
+            }
 
-    /** Tracks added most recently, which is what the "New Songs" section shows. */
-    fun newest(limit: Int): List<Track> = _tracks.value.take(limit)
+            _loading.value = true
+            try {
+                val media = if (canReadMedia) mediaStore.scan() else MediaStoreScan(emptyList())
+                val saf = if (roots.isNotEmpty()) safScanner.scan(roots) else SafScan(emptyList())
 
-    private fun queryMediaStore(): List<Track> {
-        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.TRACK,
-            MediaStore.Audio.Media.YEAR,
-            MediaStore.Audio.Media.RELATIVE_PATH,
-            MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.DATE_ADDED,
-        )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-
-        val result = ArrayList<Track>()
-        context.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-            val yearCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-            val relCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-            val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
-                val albumId = cursor.getLong(albumIdCol)
-                val uri = ContentUris.withAppendedId(collection, id).toString()
-                val absolute = if (dataCol >= 0) cursor.getString(dataCol) else null
-                result.add(
-                    Track(
-                        key = uri,
-                        uri = uri,
-                        title = cursor.getString(titleCol) ?: "Unknown title",
-                        artist = cursor.getString(artistCol) ?: "",
-                        album = cursor.getString(albumCol) ?: "",
-                        albumId = albumId,
-                        durationMs = cursor.getLong(durationCol),
-                        trackNumber = cursor.getInt(trackCol),
-                        year = cursor.getInt(yearCol),
-                        relativePath = if (relCol >= 0) cursor.getString(relCol) else null,
-                        absolutePath = absolute,
-                        artUri = Track.albumArtUri(albumId),
-                    ),
-                )
+                // Replace the library only when a source actually answered; a provider
+                // that throws must not erase a perfectly good library.
+                val mediaAnswered = media.error == null
+                val safAnswered = roots.isEmpty() || saf.folders > 0
+                if (mediaAnswered || safAnswered) {
+                    _tracks.value = LibraryScan.sortedByNewest(
+                        LibraryScan.merge(primary = media.tracks, secondary = saf.tracks),
+                    )
+                }
+            } catch (_: Exception) {
+                // Keep the previous scan; the next refresh will try again.
+            } finally {
+                _loading.value = false
             }
         }
-        // MediaStore already sorts by DATE_ADDED desc; keep that order for "New Songs".
-        return result
+    }
+
+    private fun loadSafRoots(): List<String> {
+        val stored = prefs.getStringSet(KEY_SAF_ROOTS, emptySet()).orEmpty()
+        if (stored.isEmpty()) return emptyList()
+        val granted = context.contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }
+            .map { it.uri.toString() }
+            .toSet()
+        val valid = stored.filter { it in granted }.distinct().sorted()
+        if (valid.size != stored.size) persistRoots(valid)
+        return valid
+    }
+
+    private fun persistRoots(roots: List<String>) {
+        prefs.edit().putStringSet(KEY_SAF_ROOTS, roots.toSet()).apply()
+    }
+
+    private companion object {
+        const val PREFS_FILE = "omatunes"
+        const val KEY_SAF_ROOTS = "saf_roots"
     }
 }

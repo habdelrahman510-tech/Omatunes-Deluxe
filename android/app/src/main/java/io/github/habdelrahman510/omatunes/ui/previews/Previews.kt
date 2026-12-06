@@ -119,6 +119,7 @@ private fun LibraryPreview() {
             onToggleLike = {},
             onOpenSettings = {},
             onRequestPermission = {},
+            onAddFolder = {},
             onRefresh = {},
         )
     }
@@ -138,6 +139,7 @@ private fun LibraryEmptyPreview() {
             onToggleLike = {},
             onOpenSettings = {},
             onRequestPermission = {},
+            onAddFolder = {},
             onRefresh = {},
         )
     }
@@ -249,6 +251,29 @@ private fun EqualizerParametricPreview() {
 @Composable
 private fun SettingsPreview() {
     PreviewSurface {
-        SettingsScreen(onBack = {}, onOpenEqualizer = {})
+        SettingsScreen(
+            safRoots = emptyList(),
+            onBack = {},
+            onOpenEqualizer = {},
+            onAddFolder = {},
+            onRemoveFolder = {},
+        )
+    }
+}
+
+@Preview(name = "Settings folders", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun SettingsFoldersPreview() {
+    PreviewSurface {
+        SettingsScreen(
+            safRoots = listOf(
+                "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+                "content://com.android.externalstorage.documents/tree/1A2B-3C4D%3AMusic%2FDemos",
+            ),
+            onBack = {},
+            onOpenEqualizer = {},
+            onAddFolder = {},
+            onRemoveFolder = {},
+        )
     }
 }

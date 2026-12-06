@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
@@ -99,6 +100,7 @@ fun LibraryScreen(
     onToggleLike: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onRequestPermission: () -> Unit,
+    onAddFolder: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -143,9 +145,15 @@ fun LibraryScreen(
         }
 
         when {
-            uiState.needsPermission -> PermissionPrompt(onRequestPermission = onRequestPermission)
+            uiState.needsPermission -> PermissionPrompt(
+                onRequestPermission = onRequestPermission,
+                onAddFolder = onAddFolder,
+            )
             uiState.loading && uiState.tracks.isEmpty() -> LoadingState()
-            uiState.tracks.isEmpty() -> EmptyState(onRefresh = onRefresh)
+            uiState.tracks.isEmpty() -> EmptyState(
+                onRefresh = onRefresh,
+                onAddFolder = onAddFolder,
+            )
             searching -> SearchResults(
                 results = filtered,
                 query = query,
@@ -601,7 +609,10 @@ private fun ActionRow(
 }
 
 @Composable
-private fun PermissionPrompt(onRequestPermission: () -> Unit) {
+private fun PermissionPrompt(
+    onRequestPermission: () -> Unit,
+    onAddFolder: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -618,7 +629,7 @@ private fun PermissionPrompt(onRequestPermission: () -> Unit) {
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Omatunes needs permission to read the audio files on this device. Nothing leaves the phone.",
+            text = "Omatunes can read the audio already on this device, or only the folders you choose. Nothing leaves the phone.",
             color = TextSecondary,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
@@ -631,6 +642,16 @@ private fun PermissionPrompt(onRequestPermission: () -> Unit) {
         ) {
             Text("Allow access", fontWeight = FontWeight.SemiBold)
         }
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = onAddFolder,
+            colors = ButtonDefaults.buttonColors(containerColor = CharcoalRaised, contentColor = TextPrimary),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Choose a folder", fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -642,7 +663,10 @@ private fun LoadingState() {
 }
 
 @Composable
-private fun EmptyState(onRefresh: () -> Unit) {
+private fun EmptyState(
+    onRefresh: () -> Unit,
+    onAddFolder: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -664,12 +688,22 @@ private fun EmptyState(onRefresh: () -> Unit) {
         Text("No music found", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Copy some audio into your Music folder, then rescan.",
+            text = "Copy audio into your Music folder, or add the folder you keep it in.",
             color = TextMuted,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onAddFolder,
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = Charcoal),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Choose a folder", fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(10.dp))
         Button(
             onClick = onRefresh,
             colors = ButtonDefaults.buttonColors(containerColor = CharcoalRaised, contentColor = TextPrimary),

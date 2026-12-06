@@ -27,6 +27,14 @@ class MainActivity : ComponentActivity() {
         libraryViewModel.onPermissionResult(audioGranted)
     }
 
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            libraryViewModel.addFolder(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -37,6 +45,7 @@ class MainActivity : ComponentActivity() {
                     libraryViewModel = libraryViewModel,
                     playerViewModel = playerViewModel,
                     onRequestPermission = ::requestMissingPermissions,
+                    onPickFolder = { folderPickerLauncher.launch(null) },
                 )
             }
         }
@@ -45,12 +54,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Downloads finish while the app is in the background; re-scan when we come back.
-        if (hasAudioPermission()) libraryViewModel.refresh()
+        // SAF folders must be rescanned even when the broad audio permission is absent.
+        libraryViewModel.refresh()
     }
 
     private fun requestMissingPermissions() {
         val missing = buildList {
-            if (!hasAudioPermission()) add(audioPermission())
+            // A folder grant is enough on its own; do not nag for the broad audio
+            // permission when the user has already chosen exactly what we may read.
+            if (!hasAudioPermission() && libraryViewModel.safRoots.value.isEmpty()) {
+                add(audioPermission())
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
                     this@MainActivity,

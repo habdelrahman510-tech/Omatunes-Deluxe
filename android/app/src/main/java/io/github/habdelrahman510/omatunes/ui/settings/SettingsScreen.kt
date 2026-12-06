@@ -1,5 +1,6 @@
 package io.github.habdelrahman510.omatunes.ui.settings
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,12 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -26,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.habdelrahman510.omatunes.BuildConfig
@@ -41,8 +46,11 @@ import io.github.habdelrahman510.omatunes.ui.theme.TextPrimary
  */
 @Composable
 fun SettingsScreen(
+    safRoots: List<String>,
     onBack: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -85,9 +93,19 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     title = "Song library and tags",
-                    subtitle = "Folders, scan rules, tag editing",
-                    trailing = { Soon() },
+                    subtitle = when (safRoots.size) {
+                        0 -> "Device library; add folders kept outside it"
+                        1 -> "1 folder added to the scan"
+                        else -> "${safRoots.size} folders added to the scan"
+                    },
+                    trailing = { AccentValue("Add folder", onClick = onAddFolder) },
                 )
+                safRoots.forEach { root ->
+                    FolderSettingRow(
+                        label = folderLabel(root),
+                        onRemove = { onRemoveFolder(root) },
+                    )
+                }
                 SettingRow(
                     title = "Headset, Bluetooth and speakers",
                     subtitle = "Pause on disconnect, output profiles",
@@ -197,4 +215,54 @@ internal fun AccentValue(text: String, onClick: (() -> Unit)? = null) {
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+private fun FolderSettingRow(label: String, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Folder,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onRemove) {
+            Icon(
+                Icons.Rounded.Close,
+                contentDescription = "Remove $label",
+                tint = TextMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * SAF tree URIs are unreadable, so turn `primary:Music/Albums` into something a person
+ * recognises without inventing a mapped name we cannot verify.
+ */
+private fun folderLabel(uri: String): String {
+    val encoded = uri.substringAfterLast("/tree/").substringBefore('/')
+    val decoded = runCatching { Uri.decode(encoded) }.getOrDefault(encoded)
+    val head = decoded.substringBefore(':', missingDelimiterValue = decoded)
+    val tail = decoded.substringAfter(':', missingDelimiterValue = "").trim('/')
+    return when {
+        head == "primary" -> if (tail.isEmpty()) "Internal storage" else "Internal / $tail"
+        decoded.contains(':') -> if (tail.isEmpty()) "SD card" else "SD card / $tail"
+        else -> decoded
+    }
 }

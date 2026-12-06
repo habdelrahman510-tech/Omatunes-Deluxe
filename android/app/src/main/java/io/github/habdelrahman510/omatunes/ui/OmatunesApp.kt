@@ -29,9 +29,11 @@ fun OmatunesApp(
     libraryViewModel: LibraryViewModel,
     playerViewModel: PlayerViewModel,
     onRequestPermission: () -> Unit,
+    onPickFolder: () -> Unit,
 ) {
     val navController = rememberNavController()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+    val safRoots by libraryViewModel.safRoots.collectAsStateWithLifecycle()
     val playerState by playerViewModel.state.collectAsStateWithLifecycle()
     val stats by playerViewModel.stats.collectAsStateWithLifecycle()
 
@@ -55,6 +57,7 @@ fun OmatunesApp(
                 onToggleLike = graph.stats::toggleLike,
                 onOpenSettings = { navController.navigate(Routes.Settings) },
                 onRequestPermission = onRequestPermission,
+                onAddFolder = onPickFolder,
                 onRefresh = libraryViewModel::refresh,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -79,8 +82,11 @@ fun OmatunesApp(
 
         composable(Routes.Settings) {
             SettingsScreen(
+                safRoots = safRoots,
                 onBack = { navController.popBackStack() },
                 onOpenEqualizer = { navController.navigate(Routes.Equalizer) },
+                onAddFolder = onPickFolder,
+                onRemoveFolder = libraryViewModel::removeFolder,
                 modifier = Modifier.fillMaxSize(),
             )
         }
