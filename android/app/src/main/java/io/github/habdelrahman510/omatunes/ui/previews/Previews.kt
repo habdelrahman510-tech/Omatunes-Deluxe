@@ -3,25 +3,37 @@ package io.github.habdelrahman510.omatunes.ui.previews
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import io.github.habdelrahman510.omatunes.audio.EqMode
 import io.github.habdelrahman510.omatunes.audio.EqPreset
 import io.github.habdelrahman510.omatunes.audio.EqSettings
 import io.github.habdelrahman510.omatunes.audio.FilterType
 import io.github.habdelrahman510.omatunes.audio.ParametricBand
+import io.github.habdelrahman510.omatunes.data.LibrarySection
 import io.github.habdelrahman510.omatunes.data.Track
 import io.github.habdelrahman510.omatunes.data.TrackStats
+import io.github.habdelrahman510.omatunes.online.WebbyResult
 import io.github.habdelrahman510.omatunes.playback.PlayerUiState
 import io.github.habdelrahman510.omatunes.playback.QueueEntry
+import io.github.habdelrahman510.omatunes.ui.player.PlayerDock
 import io.github.habdelrahman510.omatunes.ui.library.LibraryScreen
 import io.github.habdelrahman510.omatunes.ui.library.LibraryUiState
 import io.github.habdelrahman510.omatunes.ui.player.NowPlayingScreen
 import io.github.habdelrahman510.omatunes.ui.settings.EqualizerScreen
+import io.github.habdelrahman510.omatunes.ui.settings.InterfaceSettingsScreen
+import io.github.habdelrahman510.omatunes.ui.settings.LibrarySettingsScreen
+import io.github.habdelrahman510.omatunes.ui.settings.NavigationSettingsScreen
 import io.github.habdelrahman510.omatunes.ui.settings.SettingsScreen
+import io.github.habdelrahman510.omatunes.ui.webby.WebbyScreen
+import io.github.habdelrahman510.omatunes.ui.webby.WebbyUiState
 import io.github.habdelrahman510.omatunes.ui.theme.Charcoal
 import io.github.habdelrahman510.omatunes.ui.theme.OmatunesTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Renderable previews used both by Android Studio and by `android preview render`.
@@ -62,7 +74,6 @@ private val samplePlayerState = PlayerUiState(
     artist = "The Lantern Club",
     album = "Night Roads",
     isPlaying = true,
-    positionMs = 74_000,
     durationMs = 214_000,
     hasNext = true,
     hasPrevious = true,
@@ -74,6 +85,8 @@ private val samplePlayerState = PlayerUiState(
         QueueEntry("Slow Bloom", "Nia Moreno"),
     ),
 )
+
+private val samplePosition = MutableStateFlow(74_000L)
 
 private val sampleEqSettings = EqSettings(
     enabled = true,
@@ -111,13 +124,14 @@ private fun LibraryPreview() {
                 mostPlayed = sampleTracks.take(3),
                 liked = sampleTracks.take(1),
             ),
-            playerState = samplePlayerState,
+            sections = LibrarySection.DEFAULT_ORDER,
+            currentMediaId = "preview-1",
             likedKeys = setOf("preview-1"),
-            onOpenNowPlaying = {},
             onPlay = { _, _ -> },
             onEnqueue = {},
             onToggleLike = {},
             onOpenSettings = {},
+            onOpenWebby = {},
             onRequestPermission = {},
             onAddFolder = {},
             onRefresh = {},
@@ -131,13 +145,14 @@ private fun LibraryEmptyPreview() {
     PreviewSurface {
         LibraryScreen(
             uiState = LibraryUiState(needsPermission = true),
-            playerState = PlayerUiState(),
+            sections = LibrarySection.DEFAULT_ORDER,
+            currentMediaId = null,
             likedKeys = emptySet(),
-            onOpenNowPlaying = {},
             onPlay = { _, _ -> },
             onEnqueue = {},
             onToggleLike = {},
             onOpenSettings = {},
+            onOpenWebby = {},
             onRequestPermission = {},
             onAddFolder = {},
             onRefresh = {},
@@ -151,6 +166,7 @@ private fun NowPlayingPreview() {
     PreviewSurface {
         NowPlayingScreen(
             state = samplePlayerState,
+            positionFlow = samplePosition,
             stats = mapOf("preview-1" to TrackStats(plays = 12, liked = true)),
             onClose = {},
             onToggleLike = {},
@@ -161,6 +177,76 @@ private fun NowPlayingPreview() {
             onToggleShuffle = {},
             onCycleRepeat = {},
             onSeekToQueueItem = {},
+        )
+    }
+}
+
+
+@Preview(name = "Player dock", widthDp = 393, heightDp = 140, showBackground = true)
+@Composable
+private fun PlayerDockPreview() {
+    PreviewSurface {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            PlayerDock(
+                state = samplePlayerState,
+                positionFlow = samplePosition,
+                liked = true,
+                onToggleLike = {},
+                onPlayPause = {},
+                onNext = {},
+                onPrevious = {},
+                onExpand = {},
+                modifier = Modifier.padding(bottom = 16.dp),
+            )
+        }
+    }
+}
+
+@Preview(name = "Navigation settings", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun NavigationSettingsPreview() {
+    PreviewSurface {
+        NavigationSettingsScreen(
+            entries = LibrarySection.DEFAULT_ORDER.map {
+                io.github.habdelrahman510.omatunes.data.NavigationEntry(it, visible = true)
+            },
+            onBack = {},
+            onSetVisible = { _, _ -> },
+            onMove = { _, _ -> },
+            onReset = {},
+        )
+    }
+}
+
+@Preview(name = "Library settings", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun LibrarySettingsPreview() {
+    PreviewSurface {
+        LibrarySettingsScreen(
+            safRoots = listOf("content://com.android.externalstorage.documents/tree/primary%3AMusic"),
+            excludedFolders = listOf(
+                io.github.habdelrahman510.omatunes.data.ExcludedFolder(
+                    uri = "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FRadio",
+                    docId = "primary:Music/Radio",
+                ),
+            ),
+            onBack = {},
+            onAddIncludedFolder = {},
+            onRemoveIncludedFolder = {},
+            onAddExcludedFolder = {},
+            onRemoveExcludedFolder = {},
+        )
+    }
+}
+
+@Preview(name = "Interface settings", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun InterfaceSettingsPreview() {
+    PreviewSurface {
+        InterfaceSettingsScreen(
+            onBack = {},
+            onOpenNavigation = {},
+            onOpenEqualizer = {},
         )
     }
 }
@@ -255,6 +341,8 @@ private fun SettingsPreview() {
             safRoots = emptyList(),
             onBack = {},
             onOpenEqualizer = {},
+            onOpenLibrary = {},
+            onOpenInterface = {},
             onAddFolder = {},
             onRemoveFolder = {},
         )
@@ -272,8 +360,76 @@ private fun SettingsFoldersPreview() {
             ),
             onBack = {},
             onOpenEqualizer = {},
+            onOpenLibrary = {},
+            onOpenInterface = {},
             onAddFolder = {},
             onRemoveFolder = {},
+        )
+    }
+}
+
+private val sampleWebbyResults = listOf(
+    WebbyResult(
+        videoId = "dQw4w9WgXcQ",
+        pageUrl = "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        title = "Midnight Drive",
+        uploader = "The Lantern Club",
+        durationMs = 214_000,
+        thumbnail = null,
+    ),
+    WebbyResult(
+        videoId = "9bZkp7q19f0",
+        pageUrl = "https://music.youtube.com/watch?v=9bZkp7q19f0",
+        title = "Salt and Static",
+        uploader = "Harbour Signal",
+        durationMs = 251_000,
+        thumbnail = null,
+    ),
+    WebbyResult(
+        videoId = "kJQP7kiw5Fk",
+        pageUrl = "https://music.youtube.com/watch?v=kJQP7kiw5Fk",
+        title = "Paper Planes",
+        uploader = "Ada Vale",
+        durationMs = 187_000,
+        thumbnail = null,
+    ),
+)
+
+@Preview(name = "Webby results", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun WebbyPreview() {
+    PreviewSurface {
+        WebbyScreen(
+            state = WebbyUiState(
+                query = "midnight",
+                results = sampleWebbyResults,
+                busy = setOf("9bZkp7q19f0"),
+                saved = setOf("kJQP7kiw5Fk"),
+            ),
+            nowPlayingKey = "webby:dQw4w9WgXcQ",
+            onQueryChange = {},
+            onSearch = {},
+            onPlay = {},
+            onDownload = {},
+            onDismissNotice = {},
+            onBack = {},
+        )
+    }
+}
+
+@Preview(name = "Webby empty", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+private fun WebbyEmptyPreview() {
+    PreviewSurface {
+        WebbyScreen(
+            state = WebbyUiState(),
+            nowPlayingKey = null,
+            onQueryChange = {},
+            onSearch = {},
+            onPlay = {},
+            onDownload = {},
+            onDismissNotice = {},
+            onBack = {},
         )
     }
 }

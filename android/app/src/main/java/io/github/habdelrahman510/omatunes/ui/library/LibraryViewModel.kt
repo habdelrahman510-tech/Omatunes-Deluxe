@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.habdelrahman510.omatunes.OmatunesApplication
+import io.github.habdelrahman510.omatunes.data.ExcludedFolder
+import io.github.habdelrahman510.omatunes.data.LibrarySection
+import io.github.habdelrahman510.omatunes.data.NavigationEntry
 import io.github.habdelrahman510.omatunes.data.Track
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +30,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val library = graph.library
 
     val safRoots: StateFlow<List<String>> = library.safRoots
+
+    val excludedFolders: StateFlow<List<ExcludedFolder>> = library.excludedFolders
+
+    val navigationEntries: StateFlow<List<NavigationEntry>> = graph.navigation.entries
 
     val uiState: StateFlow<LibraryUiState> = combine(
         library.tracks,
@@ -70,6 +77,28 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun removeFolder(uri: String) {
         library.removeSafRoot(uri)
         refresh()
+    }
+
+    fun addExcludedFolder(uri: Uri) {
+        library.addExcludedFolder(uri)
+        refresh()
+    }
+
+    fun removeExcludedFolder(uri: String) {
+        library.removeExcludedFolder(uri)
+        refresh()
+    }
+
+    fun setSectionVisible(section: LibrarySection, visible: Boolean) {
+        graph.navigation.setVisible(section, visible)
+    }
+
+    fun moveSection(section: LibrarySection, delta: Int) {
+        graph.navigation.move(section, delta)
+    }
+
+    fun resetNavigation() {
+        graph.navigation.reset()
     }
 
     fun isLiked(key: String): Boolean = graph.stats.statsFor(key).liked

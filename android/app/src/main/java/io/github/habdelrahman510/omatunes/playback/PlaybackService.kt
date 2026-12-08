@@ -5,10 +5,14 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import io.github.habdelrahman510.omatunes.OmatunesApplication
+import io.github.habdelrahman510.omatunes.online.WebbyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,7 +36,15 @@ class PlaybackService : MediaSessionService() {
         val graph = (application as OmatunesApplication).graph
 
         val renderersFactory = EqRenderersFactory(this, graph.eqAudioProcessor)
+        // Webby streams come over HTTP(S); local library tracks come through content://
+        // (MediaStore/SAF) or file://. DefaultDataSource delegates by scheme, so one
+        // factory handles both without breaking either.
+        val httpDataSource = DefaultHttpDataSource.Factory()
+            .setUserAgent(WebbyService.WEB_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSource)
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

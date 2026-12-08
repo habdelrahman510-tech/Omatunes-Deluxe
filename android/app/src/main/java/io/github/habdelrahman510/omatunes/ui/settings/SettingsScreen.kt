@@ -49,6 +49,8 @@ fun SettingsScreen(
     safRoots: List<String>,
     onBack: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenInterface: () -> Unit,
     onAddFolder: () -> Unit,
     onRemoveFolder: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -75,8 +77,29 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     title = "Interface",
-                    subtitle = "Theme, layout, gestures",
-                    trailing = { Soon() },
+                    subtitle = "Navigation, layout, gestures",
+                    onClick = onOpenInterface,
+                    trailing = {
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                )
+                SettingRow(
+                    title = "Library",
+                    subtitle = "Included and excluded folders, scan rules",
+                    onClick = onOpenLibrary,
+                    trailing = {
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                 )
                 SettingRow(
                     title = "Audio",
@@ -150,6 +173,8 @@ fun SettingsScreen(
                     subtitle = "GPLv3-or-later. Built with Media3 and NewPipe Extractor.",
                 )
             }
+
+            Spacer(Modifier.height(96.dp))
         }
     }
 }
@@ -217,8 +242,22 @@ internal fun AccentValue(text: String, onClick: (() -> Unit)? = null) {
     )
 }
 
+/** A full-width row whose only affordance is an accent-gold label, e.g. "Add a folder". */
 @Composable
-private fun FolderSettingRow(label: String, onRemove: () -> Unit) {
+internal fun ActionSettingRow(label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = AccentGold, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+internal fun FolderSettingRow(label: String, onRemove: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -255,7 +294,7 @@ private fun FolderSettingRow(label: String, onRemove: () -> Unit) {
  * SAF tree URIs are unreadable, so turn `primary:Music/Albums` into something a person
  * recognises without inventing a mapped name we cannot verify.
  */
-private fun folderLabel(uri: String): String {
+internal fun folderLabel(uri: String): String {
     val encoded = uri.substringAfterLast("/tree/").substringBefore('/')
     val decoded = runCatching { Uri.decode(encoded) }.getOrDefault(encoded)
     val head = decoded.substringBefore(':', missingDelimiterValue = decoded)

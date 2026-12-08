@@ -29,7 +29,6 @@ data class PlayerUiState(
     val artworkUri: String? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
@@ -59,6 +58,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    /**
+     * The playhead, deliberately separate from [state].
+     *
+     * Position changes several times a second while metadata almost never does. Keeping it
+     * out of [PlayerUiState] means a moving playhead only invalidates the seek bar and the
+     * dock's progress line, not the library lists underneath them.
+     */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
     /** Likes and play counts, exposed for the Now Playing screen. */
     val stats: StateFlow<Map<String, TrackStats>> get() = graph.stats.stats
 
@@ -86,11 +95,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         // A position ticker is cheaper and more predictable than relying on playback
-        // events, which only fire at state boundaries.
+        // events, which only fire at state boundaries. It updates only the playhead flow;
+        // a full publish happens when the duration itself becomes known.
         viewModelScope.launch {
             while (isActive) {
-                delay(500)
-                controller?.let { publish(it) }
+                delay(POSITION_TICK_MS)
+                val player = controller ?: continue
+                val position = player.currentPosition.coerceAtLeast(0L)
+                if (_positionMs.value != position) _positionMs.value = position
+                val duration = player.duration.takeIf { it > 0 } ?: 0L
+                if (duration != _state.value.durationMs) publish(player)
             }
         }
     }
@@ -128,16 +142,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun next() {
-        controller?.seekToNextMediaItem()
+        val player = controller ?: return
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(0)
     }
 
+    /**
+     * Left on the player goes to the previous song, full stop.
+     *
+     * Media3's `seekToPreviousMediaItem` is not what was asked for on its own, and its
+     * `seekToPrevious` restarts the current song when past three seconds. At the head of
+     * the queue there is nowhere earlier to go, so the song restarts instead of nothing
+     * happening at all.
+     */
     fun previous() {
         val player = controller ?: return
-        if (player.currentPosition > 3_000) {
-            player.seekTo(0)
-        } else {
-            player.seekToPreviousMediaItem()
-        }
+        if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() else player.seekTo(0)
     }
 
     fun seekToFraction(fraction: Float) {
@@ -173,6 +192,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun publish(player: Player) {
+        _positionMs.value = player.currentPosition.coerceAtLeast(0L)
         val metadata = player.currentMediaItem?.mediaMetadata
         val count = player.mediaItemCount
         val queue = if (count in 1..MAX_QUEUE_SNAPSHOT) {
@@ -195,7 +215,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             artworkUri = metadata?.artworkUri?.toString(),
             isPlaying = player.isPlaying,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.takeIf { it > 0 } ?: 0L,
             shuffle = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
@@ -215,5 +234,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val MAX_QUEUE_SNAPSHOT = 500
+        const val POSITION_TICK_MS = 250L
     }
 }

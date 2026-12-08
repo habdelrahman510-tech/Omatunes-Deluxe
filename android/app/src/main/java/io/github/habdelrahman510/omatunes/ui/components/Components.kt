@@ -191,9 +191,6 @@ fun formatDuration(ms: Long): String {
     }
 }
 
-val PlayerUiState.progressFraction: Float
-    get() = if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-
 @Composable
 fun MutedLabel(text: String, modifier: Modifier = Modifier, color: Color = TextMuted) {
     Text(text = text, color = color, fontSize = 12.sp, modifier = modifier)

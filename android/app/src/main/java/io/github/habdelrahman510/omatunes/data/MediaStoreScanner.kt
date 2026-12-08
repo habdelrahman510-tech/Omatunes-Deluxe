@@ -20,13 +20,13 @@ internal data class MediaStoreScan(
  */
 internal class MediaStoreScanner(private val context: Context) {
 
-    fun scan(): MediaStoreScan = try {
-        MediaStoreScan(query())
+    fun scan(excludedPaths: List<String> = emptyList()): MediaStoreScan = try {
+        MediaStoreScan(query(excludedPaths))
     } catch (error: Exception) {
         MediaStoreScan(emptyList(), error)
     }
 
-    private fun query(): List<Track> {
+    private fun query(excludedPaths: List<String>): List<Track> {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -76,6 +76,8 @@ internal class MediaStoreScanner(private val context: Context) {
                     val id = cursor.longAt(idCol) ?: continue
                     if (id <= 0 || !seenIds.add(id)) continue
                     val albumId = cursor.longAt(albumIdCol) ?: 0L
+                    val absolutePath = LibraryScan.canonicalPath(cursor.stringAt(dataCol))
+                    if (excludedPaths.any { LibraryScan.isPathUnder(absolutePath, it) }) continue
                     val uri = ContentUris.withAppendedId(collection, id).toString()
                     result += Track(
                         key = uri,
@@ -91,7 +93,7 @@ internal class MediaStoreScanner(private val context: Context) {
                         trackNumber = LibraryScan.trackNumber(cursor.intAt(trackCol)),
                         year = LibraryScan.year(cursor.intAt(yearCol)),
                         relativePath = cursor.stringAt(relCol),
-                        absolutePath = LibraryScan.canonicalPath(cursor.stringAt(dataCol)),
+                        absolutePath = absolutePath,
                         artUri = Track.albumArtUri(albumId),
                         addedAtMs = (cursor.longAt(addedCol) ?: 0L) * 1000L,
                     )

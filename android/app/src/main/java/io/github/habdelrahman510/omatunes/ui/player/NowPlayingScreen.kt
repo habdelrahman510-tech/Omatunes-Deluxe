@@ -1,8 +1,14 @@
 package io.github.habdelrahman510.omatunes.ui.player
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,31 +47,34 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.Player
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.habdelrahman510.omatunes.data.TrackStats
+import kotlinx.coroutines.flow.StateFlow
+import androidx.media3.common.Player
 import io.github.habdelrahman510.omatunes.playback.PlayerUiState
 import io.github.habdelrahman510.omatunes.ui.components.TrackArtwork
 import io.github.habdelrahman510.omatunes.ui.components.formatDuration
-import io.github.habdelrahman510.omatunes.ui.components.progressFraction
 import io.github.habdelrahman510.omatunes.ui.theme.AccentGold
 import io.github.habdelrahman510.omatunes.ui.theme.Charcoal
 import io.github.habdelrahman510.omatunes.ui.theme.CharcoalRaised
@@ -82,6 +91,7 @@ import io.github.habdelrahman510.omatunes.ui.theme.TrackUnplayed
 @Composable
 fun NowPlayingScreen(
     state: PlayerUiState,
+    positionFlow: StateFlow<Long>,
     stats: Map<String, TrackStats>,
     onClose: () -> Unit,
     onToggleLike: () -> Unit,
@@ -97,16 +107,20 @@ fun NowPlayingScreen(
     var showQueue by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableStateOf<Float?>(null) }
 
     val liked = state.mediaId?.let { stats[it]?.liked } == true
-    val fraction = scrubFraction ?: state.progressFraction
     val actionTint = AccentGold.copy(alpha = 0.86f)
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .safeDrawingPadding(),
+            .background(Charcoal)
+            .safeDrawingPadding()
+            .playerSwipes(
+                onSwipeRight = onPrevious,
+                onSwipeLeft = onNext,
+                onSwipeDown = onClose,
+            ),
     ) {
         // §3.2 — one compact row, X at the left, three actions at the right.
         Row(
@@ -125,14 +139,6 @@ fun NowPlayingScreen(
                     imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (liked) "Unlike" else "Like",
                     tint = if (liked) AccentGold else actionTint,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            IconButton(onClick = { showQueue = true }) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Queue",
-                    tint = actionTint,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -205,75 +211,12 @@ fun NowPlayingScreen(
 
         Spacer(Modifier.weight(1f))
 
-        // §3.5 — current time left, slider centre, total duration right.
-        val sliderState = remember { SliderState(value = fraction) }
-        LaunchedEffect(fraction) {
-            if (!sliderState.isDragging) sliderState.value = fraction
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatDuration((state.durationMs * fraction).toLong()),
-                color = TextMuted,
-                fontSize = 10.sp,
-                modifier = Modifier.width(38.dp),
-            )
-            Slider(
-                state = sliderState,
-                onValueChange = { scrubFraction = it },
-                onValueChangeFinished = {
-                    onSeek(sliderState.value)
-                    scrubFraction = null
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = AccentGold,
-                    activeTrackColor = AccentGold,
-                    inactiveTrackColor = TrackUnplayed,
-                ),
-                thumb = {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(AccentGold),
-                    )
-                },
-                track = { slider ->
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                    ) {
-                        val h = size.height
-                        val radius = androidx.compose.ui.geometry.CornerRadius(h / 2f)
-                        drawRoundRect(
-                            color = TrackUnplayed,
-                            size = size,
-                            cornerRadius = radius,
-                        )
-                        drawRoundRect(
-                            color = AccentGold,
-                            size = androidx.compose.ui.geometry.Size(size.width * slider.value, h),
-                            cornerRadius = radius,
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp),
-            )
-            Text(
-                text = formatDuration(state.durationMs),
-                color = TextMuted,
-                fontSize = 10.sp,
-                textAlign = TextAlign.End,
-                modifier = Modifier.width(38.dp),
-            )
-        }
+        // §3.5 — current time left, smooth seek bar centre, total duration right.
+        PlayerTimeline(
+            positionFlow = positionFlow,
+            durationMs = state.durationMs,
+            onSeek = onSeek,
+        )
 
         Spacer(Modifier.height(8.dp))
 
@@ -441,5 +384,157 @@ private fun InfoLine(label: String, value: String) {
     Row(modifier = Modifier.padding(vertical = 3.dp)) {
         Text(label, color = TextMuted, fontSize = 12.sp, modifier = Modifier.widthIn(min = 64.dp))
         Text(value.ifBlank { "—" }, color = TextPrimary, fontSize = 13.sp)
+    }
+}
+
+/** mm:ss (or h:mm:ss) that always renders "0:00" instead of "--:--" for a live position. */
+private fun clock(ms: Long): String {
+    val total = (ms.coerceAtLeast(0L)) / 1000L
+    val minutes = total / 60L
+    val seconds = total % 60L
+    return if (minutes >= 60L) {
+        "%d:%02d:%02d".format(minutes / 60L, minutes % 60L, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/**
+ * §3.5 — the seek bar.
+ *
+ * The player publishes its position in ~500 ms steps. Rather than snapping the fill each
+ * time, it is tweened linearly toward the new value over the same interval, so it glides.
+ * The whole 40 dp band is the touch target: press, drag and release anywhere to scrub,
+ * and the seek is committed on release — no tiny 2 dp line to hunt for.
+ */
+@Composable
+private fun PlayerTimeline(
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
+    onSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val positionMs by positionFlow.collectAsStateWithLifecycle()
+    val enabled = durationMs > 0L
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    // Where the user dropped the bar. Held until the player reports the seeked position,
+    // so the fill never springs back to the stale position for a tick.
+    var heldFraction by remember { mutableStateOf<Float?>(null) }
+
+    val targetFraction = if (enabled) {
+        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    // Release the hold as soon as the reported position matches the drop point.
+    LaunchedEffect(positionMs, dragging, durationMs) {
+        val held = heldFraction ?: return@LaunchedEffect
+        if (!dragging && enabled && kotlin.math.abs(targetFraction - held) <= 0.03f) {
+            heldFraction = null
+        }
+    }
+    // Safety net: never hold longer than a beat even if the player ignores the seek.
+    LaunchedEffect(heldFraction) {
+        if (heldFraction != null) {
+            kotlinx.coroutines.delay(900)
+            heldFraction = null
+        }
+    }
+
+    val displayFraction = when {
+        dragging -> dragFraction
+        heldFraction != null -> heldFraction!!
+        else -> targetFraction
+    }
+
+    // Glide linearly between position ticks; snap while dragging or confirming a seek.
+    val animatedFraction by animateFloatAsState(
+        targetValue = displayFraction,
+        animationSpec = if (dragging || heldFraction != null) {
+            snap()
+        } else {
+            tween(durationMillis = 500, easing = LinearEasing)
+        },
+        label = "player-progress",
+    )
+    val labelFraction = displayFraction
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = clock((durationMs * labelFraction).toLong()),
+            color = TextMuted,
+            fontSize = 10.sp,
+            modifier = Modifier.width(40.dp),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp)
+                .pointerInput(durationMs) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        dragging = true
+                        dragFraction = (down.position.x / size.width).coerceIn(0f, 1f)
+                        down.consume()
+                        var pressed = true
+                        while (pressed) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                pressed = false
+                            } else {
+                                dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                                pressed = change.pressed
+                                change.consume()
+                            }
+                        }
+                        heldFraction = dragFraction
+                        dragging = false
+                        onSeek(dragFraction)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp),
+            ) {
+                val cy = size.height / 2f
+                val trackH = 4.dp.toPx()
+                val radius = CornerRadius(trackH / 2f)
+                drawRoundRect(
+                    color = TrackUnplayed,
+                    topLeft = Offset(0f, cy - trackH / 2f),
+                    size = Size(size.width, trackH),
+                    cornerRadius = radius,
+                )
+                drawRoundRect(
+                    color = AccentGold,
+                    topLeft = Offset(0f, cy - trackH / 2f),
+                    size = Size(size.width * animatedFraction, trackH),
+                    cornerRadius = radius,
+                )
+                val thumbR = 5.5.dp.toPx()
+                val cx = (size.width * animatedFraction).coerceIn(thumbR, size.width - thumbR)
+                drawCircle(color = AccentGold, radius = thumbR, center = Offset(cx, cy))
+            }
+        }
+        Text(
+            text = formatDuration(durationMs),
+            color = TextMuted,
+            fontSize = 10.sp,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(40.dp),
+        )
     }
 }

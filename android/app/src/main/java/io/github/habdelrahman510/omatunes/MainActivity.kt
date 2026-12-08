@@ -14,11 +14,15 @@ import io.github.habdelrahman510.omatunes.playback.PlayerViewModel
 import io.github.habdelrahman510.omatunes.ui.OmatunesApp
 import io.github.habdelrahman510.omatunes.ui.library.LibraryViewModel
 import io.github.habdelrahman510.omatunes.ui.theme.OmatunesTheme
+import io.github.habdelrahman510.omatunes.ui.webby.WebbyViewModel
 
 class MainActivity : ComponentActivity() {
 
     private val libraryViewModel: LibraryViewModel by viewModels()
     private val playerViewModel: PlayerViewModel by viewModels()
+    private val webbyViewModel: WebbyViewModel by viewModels {
+        WebbyViewModel.factory(application, playerViewModel)
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -35,6 +39,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Excluding a folder never reads it, so no persistable grant is taken here.
+    private val excludedFolderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            libraryViewModel.addExcludedFolder(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -44,8 +57,10 @@ class MainActivity : ComponentActivity() {
                 OmatunesApp(
                     libraryViewModel = libraryViewModel,
                     playerViewModel = playerViewModel,
+                    webbyViewModel = webbyViewModel,
                     onRequestPermission = ::requestMissingPermissions,
                     onPickFolder = { folderPickerLauncher.launch(null) },
+                    onPickExcludedFolder = { excludedFolderPickerLauncher.launch(null) },
                 )
             }
         }

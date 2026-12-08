@@ -38,6 +38,9 @@ class LibraryRepository(private val context: Context) {
     private val _safRoots = MutableStateFlow(loadSafRoots())
     val safRoots: StateFlow<List<String>> = _safRoots.asStateFlow()
 
+    private val _excludedFolders = MutableStateFlow(loadExcludedFolders())
+    val excludedFolders: StateFlow<List<ExcludedFolder>> = _excludedFolders.asStateFlow()
+
     private val _needsPermission = MutableStateFlow(
         !hasAudioPermission() && _safRoots.value.isEmpty(),
     )
@@ -83,6 +86,25 @@ class LibraryRepository(private val context: Context) {
         refreshPermissionState()
     }
 
+    /**
+     * Adds a folder to the exclusion list.
+     *
+     * No URI permission is taken: an excluded folder is never read, so asking for access to
+     * it would be a lie. Only the folder's identity is kept, which is enough to skip it.
+     */
+    fun addExcludedFolder(uri: Uri) {
+        val folder = ExcludedFolder.parse(uri.toString()) ?: return
+        val next = (_excludedFolders.value + folder).distinctBy { it.docId }
+        persistExcludedFolders(next)
+        _excludedFolders.value = next
+    }
+
+    fun removeExcludedFolder(uri: String) {
+        val next = _excludedFolders.value.filterNot { it.uri == uri }
+        persistExcludedFolders(next)
+        _excludedFolders.value = next
+    }
+
     /** Rebuilds the library. Overlapping calls serialise instead of racing. */
     suspend fun refresh() = withContext(Dispatchers.IO) {
         scanMutex.withLock {
@@ -96,8 +118,19 @@ class LibraryRepository(private val context: Context) {
 
             _loading.value = true
             try {
-                val media = if (canReadMedia) mediaStore.scan() else MediaStoreScan(emptyList())
-                val saf = if (roots.isNotEmpty()) safScanner.scan(roots) else SafScan(emptyList())
+                val exclusions = _excludedFolders.value
+                val excludedPaths = exclusions.mapNotNull { it.absolutePath }
+                val excludedDocIds = exclusions.map { it.docId }
+                val media = if (canReadMedia) {
+                    mediaStore.scan(excludedPaths)
+                } else {
+                    MediaStoreScan(emptyList())
+                }
+                val saf = if (roots.isNotEmpty()) {
+                    safScanner.scan(roots, excludedDocIds)
+                } else {
+                    SafScan(emptyList())
+                }
 
                 // Replace the library only when a source actually answered; a provider
                 // that throws must not erase a perfectly good library.
@@ -132,8 +165,20 @@ class LibraryRepository(private val context: Context) {
         prefs.edit().putStringSet(KEY_SAF_ROOTS, roots.toSet()).apply()
     }
 
+    private fun loadExcludedFolders(): List<ExcludedFolder> {
+        val stored = prefs.getStringSet(KEY_EXCLUDED_FOLDERS, emptySet()).orEmpty()
+        return stored.mapNotNull { ExcludedFolder.parse(it) }
+            .distinctBy { it.docId }
+            .sortedBy { it.docId.lowercase(java.util.Locale.ROOT) }
+    }
+
+    private fun persistExcludedFolders(folders: List<ExcludedFolder>) {
+        prefs.edit().putStringSet(KEY_EXCLUDED_FOLDERS, folders.map { it.uri }.toSet()).apply()
+    }
+
     private companion object {
         const val PREFS_FILE = "omatunes"
         const val KEY_SAF_ROOTS = "saf_roots"
+        const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
     }
 }

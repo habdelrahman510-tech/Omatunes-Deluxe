@@ -22,7 +22,7 @@ internal data class SafScan(
  */
 internal class SafTreeScanner(private val context: Context) {
 
-    fun scan(roots: List<Uri>): SafScan {
+    fun scan(roots: List<Uri>, excludedDocIds: List<String> = emptyList()): SafScan {
         val tracks = ArrayList<Track>()
         var folders = 0
         var errors = 0
@@ -32,6 +32,10 @@ internal class SafTreeScanner(private val context: Context) {
             if (tracks.size >= LibraryScan.MAX_SAF_FILES) {
                 truncated = true
                 break
+            }
+            val rootDocId = LibraryScan.treeDocumentId(root.toString())
+            if (rootDocId != null && excludedDocIds.any { LibraryScan.isDocumentIdUnder(rootDocId, it) }) {
+                continue
             }
             val tree = runCatching { DocumentFile.fromTreeUri(context, root) }.getOrNull()
             if (tree == null || !tree.isDirectory) {
@@ -43,6 +47,7 @@ internal class SafTreeScanner(private val context: Context) {
                 directory = tree,
                 depth = 0,
                 tracks = tracks,
+                excludedDocIds = excludedDocIds,
                 onError = { errors++ },
                 onTruncate = { truncated = true },
             )
@@ -54,6 +59,7 @@ internal class SafTreeScanner(private val context: Context) {
         directory: DocumentFile,
         depth: Int,
         tracks: MutableList<Track>,
+        excludedDocIds: List<String>,
         onError: () -> Unit,
         onTruncate: () -> Unit,
     ) {
@@ -75,8 +81,12 @@ internal class SafTreeScanner(private val context: Context) {
             }
             val name = child.name ?: continue
             if (name.startsWith(".")) continue
+            val childDocId = LibraryScan.treeDocumentId(child.uri.toString())
+            if (childDocId != null && excludedDocIds.any { LibraryScan.isDocumentIdUnder(childDocId, it) }) {
+                continue
+            }
             if (child.isDirectory) {
-                walk(child, depth + 1, tracks, onError, onTruncate)
+                walk(child, depth + 1, tracks, excludedDocIds, onError, onTruncate)
                 continue
             }
             if (!child.isFile || !LibraryScan.isAudio(name, child.type)) continue

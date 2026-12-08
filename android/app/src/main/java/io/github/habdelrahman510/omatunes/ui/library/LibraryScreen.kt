@@ -1,6 +1,5 @@
 package io.github.habdelrahman510.omatunes.ui.library
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,26 +17,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,17 +52,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -72,12 +67,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.habdelrahman510.omatunes.data.LibrarySection
 import io.github.habdelrahman510.omatunes.data.Track
-import io.github.habdelrahman510.omatunes.playback.PlayerUiState
 import io.github.habdelrahman510.omatunes.ui.components.CompactTrackRow
 import io.github.habdelrahman510.omatunes.ui.components.SectionHeader
+import io.github.habdelrahman510.omatunes.ui.components.icon
 import io.github.habdelrahman510.omatunes.ui.theme.AccentGold
 import io.github.habdelrahman510.omatunes.ui.theme.Charcoal
 import io.github.habdelrahman510.omatunes.ui.theme.CharcoalRaised
@@ -85,37 +82,69 @@ import io.github.habdelrahman510.omatunes.ui.theme.TextMuted
 import io.github.habdelrahman510.omatunes.ui.theme.TextPrimary
 import io.github.habdelrahman510.omatunes.ui.theme.TextSecondary
 import io.github.habdelrahman510.omatunes.ui.theme.TrackUnplayed
+import kotlinx.coroutines.launch
 
-/** The library's top-level sections, mirroring the icon strip in §2.2. */
-private enum class LibraryTab { NEW, SONGS, ARTISTS, ALBUMS, LIKED }
-
+/**
+ * The library pager.
+ *
+ * Every visible [LibrarySection] is a page, swiped horizontally and selectable from the
+ * strip. The strip and the pager share one source of truth — [pagerState] — so a swipe
+ * moves the highlighted icon and a tap on an icon moves the page. Each page owns its own
+ * [LazyListState], which is why flipping between Songs and Albums comes back to the same
+ * scroll offset instead of the top.
+ *
+ * Rows receive only the current media id rather than the whole player state: the position
+ * ticker fires four times a second, and a list that recomposes on every tick is exactly
+ * how a library starts to feel heavy.
+ */
 @Composable
 fun LibraryScreen(
     uiState: LibraryUiState,
-    playerState: PlayerUiState,
+    sections: List<LibrarySection>,
+    currentMediaId: String?,
     likedKeys: Set<String>,
-    onOpenNowPlaying: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onEnqueue: (List<Track>) -> Unit,
     onToggleLike: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWebby: () -> Unit,
     onRequestPermission: () -> Unit,
     onAddFolder: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomInset: Dp = 0.dp,
 ) {
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(LibraryTab.NEW) }
     var expanded by remember { mutableStateOf(false) }
     var actionsTrack by remember { mutableStateOf<Track?>(null) }
 
+    val pages = sections.ifEmpty { listOf(LibrarySection.NEW) }
+    val pagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { pages.size },
+    )
+    val scope = rememberCoroutineScope()
+    val listStates = remember(pages) { pages.associateWith { LazyListState() } }
+
+    // Coming back from Navigation settings with fewer pages must not leave the pager
+    // pointing at a page that no longer exists.
+    LaunchedEffect(pages.size) {
+        if (pagerState.currentPage > pages.lastIndex) {
+            pagerState.scrollToPage(pages.lastIndex.coerceAtLeast(0))
+        }
+    }
+
     val filtered = remember(query, uiState.tracks) {
         val q = query.trim()
-        if (q.isEmpty()) emptyList() else uiState.tracks.filter { track ->
-            track.title.contains(q, ignoreCase = true) ||
-                track.artist.contains(q, ignoreCase = true) ||
-                track.album.contains(q, ignoreCase = true)
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            uiState.tracks.filter { track ->
+                track.title.contains(q, ignoreCase = true) ||
+                    track.artist.contains(q, ignoreCase = true) ||
+                    track.album.contains(q, ignoreCase = true)
+            }
         }
     }
 
@@ -135,12 +164,15 @@ fun LibraryScreen(
             )
         } else {
             LibraryNavigationStrip(
-                selected = tab,
-                onSelect = { tab = it },
-                onNowPlaying = onOpenNowPlaying,
+                pages = pages,
+                selectedIndex = pagerState.currentPage,
+                onSelect = { index ->
+                    scope.launch { pagerState.animateScrollToPage(index) }
+                },
                 onSearch = { searching = true },
                 onRefresh = onRefresh,
                 onOpenSettings = onOpenSettings,
+                onOpenWebby = onOpenWebby,
             )
         }
 
@@ -149,28 +181,40 @@ fun LibraryScreen(
                 onRequestPermission = onRequestPermission,
                 onAddFolder = onAddFolder,
             )
+
             uiState.loading && uiState.tracks.isEmpty() -> LoadingState()
             uiState.tracks.isEmpty() -> EmptyState(
                 onRefresh = onRefresh,
                 onAddFolder = onAddFolder,
             )
+
             searching -> SearchResults(
                 results = filtered,
                 query = query,
-                playerState = playerState,
+                currentMediaId = currentMediaId,
                 onPlay = onPlay,
                 onOverflow = { actionsTrack = it },
+                bottomPadding = bottomInset,
             )
 
-            else -> LibraryContent(
-                uiState = uiState,
-                playerState = playerState,
-                tab = tab,
-                expanded = expanded,
-                onToggleExpanded = { expanded = !expanded },
-                onPlay = onPlay,
-                onOverflow = { actionsTrack = it },
-            )
+            else -> HorizontalPager(
+                state = pagerState,
+                key = { pages[it].id },
+                modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 0,
+            ) { page ->
+                LibraryPage(
+                    section = pages[page],
+                    uiState = uiState,
+                    currentMediaId = currentMediaId,
+                    expanded = expanded,
+                    onToggleExpanded = { expanded = !expanded },
+                    onPlay = onPlay,
+                    onOverflow = { actionsTrack = it },
+                    listState = listStates.getValue(pages[page]),
+                    bottomPadding = bottomInset,
+                )
+            }
         }
     }
 
@@ -196,17 +240,19 @@ fun LibraryScreen(
 }
 
 /**
- * §2.2: the distinctive horizontal strip. Hamburger at the extreme left, then the
- * monochrome silhouettes from the reference, with a final small action at the far right.
+ * §2.2: the distinctive horizontal strip. Hamburger at the extreme left, the user's pages
+ * in their chosen order, search at the far right. Now Playing is a dock, not a page, so it
+ * is deliberately absent.
  */
 @Composable
 private fun LibraryNavigationStrip(
-    selected: LibraryTab,
-    onSelect: (LibraryTab) -> Unit,
-    onNowPlaying: () -> Unit,
+    pages: List<LibrarySection>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWebby: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -214,7 +260,7 @@ private fun LibraryNavigationStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -236,6 +282,16 @@ private fun LibraryNavigationStrip(
                 onDismissRequest = { menuOpen = false },
                 containerColor = CharcoalRaised,
             ) {
+                DropdownMenuItem(
+                    text = { Text("Webby", color = TextPrimary) },
+                    onClick = {
+                        menuOpen = false
+                        onOpenWebby()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.TravelExplore, contentDescription = null, tint = TextSecondary)
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("Rescan library", color = TextPrimary) },
                     onClick = {
@@ -259,24 +315,18 @@ private fun LibraryNavigationStrip(
             }
         }
 
-        StripIcon("Artists", selected == LibraryTab.ARTISTS, { onSelect(LibraryTab.ARTISTS) }) {
-            Icon(Icons.Rounded.Person, null, tint = stripTint(selected == LibraryTab.ARTISTS), modifier = Modifier.size(18.dp))
+        pages.forEachIndexed { index, section ->
+            val selected = index == selectedIndex
+            StripIcon(section.title, selected, { onSelect(index) }) {
+                Icon(
+                    imageVector = section.icon,
+                    contentDescription = null,
+                    tint = stripTint(selected),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
-        StripIcon("Albums", selected == LibraryTab.ALBUMS, { onSelect(LibraryTab.ALBUMS) }) {
-            Icon(Icons.Rounded.Album, null, tint = stripTint(selected == LibraryTab.ALBUMS), modifier = Modifier.size(18.dp))
-        }
-        StripIcon("Songs", selected == LibraryTab.SONGS, { onSelect(LibraryTab.SONGS) }) {
-            Icon(Icons.Rounded.MusicNote, null, tint = stripTint(selected == LibraryTab.SONGS), modifier = Modifier.size(18.dp))
-        }
-        StripIcon("New songs", selected == LibraryTab.NEW, { onSelect(LibraryTab.NEW) }) {
-            Icon(Icons.Rounded.AutoAwesome, null, tint = stripTint(selected == LibraryTab.NEW), modifier = Modifier.size(18.dp))
-        }
-        StripIcon("Now playing", false, onNowPlaying) {
-            MediaGlyph(tint = stripTint(false))
-        }
-        StripIcon("Liked", selected == LibraryTab.LIKED, { onSelect(LibraryTab.LIKED) }) {
-            Icon(Icons.Rounded.Star, null, tint = stripTint(selected == LibraryTab.LIKED), modifier = Modifier.size(18.dp))
-        }
+
         StripIcon("Search", false, onSearch) {
             Icon(Icons.Rounded.Search, null, tint = stripTint(false), modifier = Modifier.size(18.dp))
         }
@@ -306,30 +356,6 @@ private fun StripIcon(
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-/** The small rectangular media symbol: outlined rounded rectangle with a play mark. */
-@Composable
-private fun MediaGlyph(tint: Color) {
-    Canvas(Modifier.size(19.dp)) {
-        val stroke = 1.3.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(stroke / 2f, h * 0.16f),
-            size = Size(w - stroke, h * 0.68f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-            style = Stroke(width = stroke),
-        )
-        val triangle = Path().apply {
-            moveTo(w * 0.40f, h * 0.34f)
-            lineTo(w * 0.40f, h * 0.66f)
-            lineTo(w * 0.62f, h * 0.50f)
-            close()
-        }
-        drawPath(triangle, color = tint)
     }
 }
 
@@ -377,14 +403,16 @@ private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: (
 }
 
 @Composable
-private fun LibraryContent(
+private fun LibraryPage(
+    section: LibrarySection,
     uiState: LibraryUiState,
-    playerState: PlayerUiState,
-    tab: LibraryTab,
+    currentMediaId: String?,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onOverflow: (Track) -> Unit,
+    listState: LazyListState,
+    bottomPadding: Dp,
 ) {
     val newSongs = if (expanded) uiState.tracks.take(EXPANDED_LIMIT) else uiState.newSongs
     val byArtist = remember(uiState.tracks) {
@@ -399,11 +427,13 @@ private fun LibraryContent(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 32.dp),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomPadding + 32.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        when (tab) {
-            LibraryTab.NEW -> {
+        when (section) {
+            LibrarySection.NEW -> {
                 item {
                     SectionHeader(
                         title = "New Songs",
@@ -411,33 +441,33 @@ private fun LibraryContent(
                         onAction = onToggleExpanded,
                     )
                 }
-                rows(newSongs, playerState, onPlay, onOverflow, prefix = "new")
+                rows(newSongs, currentMediaId, onPlay, onOverflow, prefix = "new")
                 if (uiState.mostPlayed.isNotEmpty()) {
                     item {
                         Spacer(Modifier.height(12.dp))
                         SectionHeader(title = "Most Played")
                     }
-                    rows(uiState.mostPlayed, playerState, onPlay, onOverflow, prefix = "top")
+                    rows(uiState.mostPlayed, currentMediaId, onPlay, onOverflow, prefix = "top")
                 }
             }
 
-            LibraryTab.SONGS -> {
+            LibrarySection.SONGS -> {
                 item { SectionHeader(title = "Songs") }
-                rows(uiState.tracks, playerState, onPlay, onOverflow, prefix = "song")
+                rows(uiState.tracks, currentMediaId, onPlay, onOverflow, prefix = "song")
             }
 
-            LibraryTab.LIKED -> {
+            LibrarySection.LIKED -> {
                 item { SectionHeader(title = "Liked") }
                 if (uiState.liked.isEmpty()) {
                     item {
                         EmptyNote("Nothing liked yet. Use a song's menu to add it here.")
                     }
                 } else {
-                    rows(uiState.liked, playerState, onPlay, onOverflow, prefix = "liked")
+                    rows(uiState.liked, currentMediaId, onPlay, onOverflow, prefix = "liked")
                 }
             }
 
-            LibraryTab.ARTISTS -> {
+            LibrarySection.ARTISTS -> {
                 item { SectionHeader(title = "Artists") }
                 byArtist.forEach { (artist, tracks) ->
                     item(key = "artist-$artist") {
@@ -446,11 +476,11 @@ private fun LibraryContent(
                             subtitle = if (tracks.size == 1) "1 song" else "${tracks.size} songs",
                         )
                     }
-                    rows(tracks, playerState, onPlay, onOverflow, prefix = "artist-$artist")
+                    rows(tracks, currentMediaId, onPlay, onOverflow, prefix = "artist-$artist")
                 }
             }
 
-            LibraryTab.ALBUMS -> {
+            LibrarySection.ALBUMS -> {
                 item { SectionHeader(title = "Albums") }
                 byAlbum.forEach { (album, tracks) ->
                     item(key = "album-$album") {
@@ -459,7 +489,7 @@ private fun LibraryContent(
                             subtitle = tracks.first().artist.ifBlank { "" },
                         )
                     }
-                    rows(tracks, playerState, onPlay, onOverflow, prefix = "album-$album")
+                    rows(tracks, currentMediaId, onPlay, onOverflow, prefix = "album-$album")
                 }
             }
         }
@@ -468,7 +498,7 @@ private fun LibraryContent(
 
 private fun LazyListScope.rows(
     tracks: List<Track>,
-    playerState: PlayerUiState,
+    currentMediaId: String?,
     onPlay: (List<Track>, Int) -> Unit,
     onOverflow: (Track) -> Unit,
     prefix: String,
@@ -476,7 +506,7 @@ private fun LazyListScope.rows(
     items(tracks, key = { "$prefix-${it.key}" }) { track ->
         CompactTrackRow(
             track = track,
-            isCurrent = track.key == playerState.mediaId,
+            isCurrent = track.key == currentMediaId,
             onClick = { onPlay(tracks, tracks.indexOf(track)) },
             onOverflow = { onOverflow(track) },
         )
@@ -524,9 +554,10 @@ private fun EmptyNote(text: String) {
 private fun SearchResults(
     results: List<Track>,
     query: String,
-    playerState: PlayerUiState,
+    currentMediaId: String?,
     onPlay: (List<Track>, Int) -> Unit,
     onOverflow: (Track) -> Unit,
+    bottomPadding: Dp,
 ) {
     if (results.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -538,8 +569,11 @@ private fun SearchResults(
         }
         return
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-        rows(results, playerState, onPlay, onOverflow, prefix = "search")
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomPadding + 32.dp),
+    ) {
+        rows(results, currentMediaId, onPlay, onOverflow, prefix = "search")
     }
 }
 
@@ -590,7 +624,7 @@ private fun TrackActionsSheet(
 
 @Composable
 private fun ActionRow(
-    imageVector: androidx.compose.ui.graphics.vector.ImageVector,
+    imageVector: ImageVector,
     label: String,
     onClick: () -> Unit,
     tint: Color = TextSecondary,

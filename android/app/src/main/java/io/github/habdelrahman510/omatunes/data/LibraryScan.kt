@@ -89,6 +89,75 @@ object LibraryScan {
     }
 
     /**
+     * The SAF document id behind a tree or document URI, decoded.
+     *
+     * `content://…/tree/primary%3AMusic%2FRadio` → `primary:Music/Radio`. Providers also
+     * hand out document URIs; both shapes are accepted. Null when the URI carries no
+     * volume-qualified id, which is the only shape exclusion can reason about.
+     */
+    fun treeDocumentId(uri: String?): String? {
+        val text = uri?.trim().orEmpty()
+        if (text.isEmpty() || !text.startsWith("content://")) return null
+        val marker = when {
+            text.contains("/tree/") -> "/tree/"
+            text.contains("/document/") -> "/document/"
+            else -> return null
+        }
+        val raw = text.substringAfter(marker)
+            .substringBefore("/document/")
+            .substringBefore("/children")
+            .substringBefore("/tree/")
+            .substringBefore('?')
+            .substringBefore('#')
+        val decoded = percentDecode(raw).trim()
+        if (decoded.isEmpty() || decoded.indexOf(':') <= 0) return null
+        return decoded
+    }
+
+    /** True when [path] is [folder] itself or a descendant of it. */
+    fun isPathUnder(path: String?, folder: String?): Boolean {
+        val child = normaliseForMatch(path) ?: return false
+        val parent = normaliseForMatch(folder) ?: return false
+        return child == parent || child.startsWith("$parent/")
+    }
+
+    /** True when document id [childDocId] is [folderDocId] itself or inside it. */
+    fun isDocumentIdUnder(childDocId: String?, folderDocId: String?): Boolean {
+        val child = childDocId?.trim()?.lowercase(Locale.ROOT) ?: return false
+        val parent = folderDocId?.trim()?.trimEnd('/')?.lowercase(Locale.ROOT) ?: return false
+        if (child.isEmpty() || parent.isEmpty()) return false
+        return child == parent || child.startsWith("$parent/")
+    }
+
+    private fun normaliseForMatch(path: String?): String? {
+        val value = path?.trim()?.replace('\\', '/') ?: return null
+        if (value.isEmpty()) return null
+        return value.replace(Regex("/{2,}"), "/").trimEnd('/').lowercase(Locale.ROOT)
+            .ifBlank { null }
+    }
+
+    /** Percent-decodes `%XX` only; a literal `+` stays a `+` (unlike form decoding). */
+    private fun percentDecode(value: String): String {
+        if (!value.contains('%')) return value
+        val bytes = java.io.ByteArrayOutputStream(value.length)
+        var index = 0
+        while (index < value.length) {
+            val char = value[index]
+            if (char == '%' && index + 2 < value.length) {
+                val hex = value.substring(index + 1, index + 3).toIntOrNull(16)
+                if (hex != null) {
+                    bytes.write(hex)
+                    index += 3
+                    continue
+                }
+            }
+            bytes.write(char.toString().toByteArray(Charsets.UTF_8))
+            index++
+        }
+        return bytes.toString("UTF-8")
+    }
+
+    /**
      * MediaStore rows win over SAF rows for the same file, because MediaStore carries
      * richer metadata and a real album-art URI. Everything else is preserved.
      */

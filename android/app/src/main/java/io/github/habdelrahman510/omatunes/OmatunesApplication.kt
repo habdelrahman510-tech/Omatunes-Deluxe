@@ -8,8 +8,14 @@ import androidx.media3.session.SessionToken
 import io.github.habdelrahman510.omatunes.audio.EqAudioProcessor
 import io.github.habdelrahman510.omatunes.audio.EqRepository
 import io.github.habdelrahman510.omatunes.data.LibraryRepository
+import io.github.habdelrahman510.omatunes.data.NavigationPreferences
 import io.github.habdelrahman510.omatunes.data.StatsRepository
+import io.github.habdelrahman510.omatunes.data.WebbyDownloader
+import io.github.habdelrahman510.omatunes.online.NewPipeDownloader
+import io.github.habdelrahman510.omatunes.online.WebbyService
 import io.github.habdelrahman510.omatunes.playback.PlaybackService
+import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.NewPipe
 
 /**
  * The whole object graph, hand-wired.
@@ -30,7 +36,29 @@ class AppGraph(context: Context) {
 
     val library = LibraryRepository(context.applicationContext)
 
+    /** Which library pages exist on the navigation strip, and in what order. */
+    val navigation = NavigationPreferences(prefs)
+
     val stats = StatsRepository(context.applicationContext)
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
+
+    /** Anonymous YouTube Music access. One client, shared by search, stream and artwork. */
+    val webby = WebbyService(httpClient)
+
+    val webbyDownloader = WebbyDownloader(
+        context = context.applicationContext,
+        safRoots = library.safRoots,
+        client = httpClient,
+    )
+
+    init {
+        NewPipe.init(NewPipeDownloader(httpClient))
+    }
 
     val sessionToken: SessionToken = SessionToken(
         context.applicationContext,
