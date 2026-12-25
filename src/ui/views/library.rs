@@ -1252,7 +1252,6 @@ struct TrackListDependency {
     tracks: Arc<Vec<crate::library::models::Track>>,
     current_track_id: Option<i64>,
     current_track_album: Option<String>,
-    pulse_tick: u32,
     is_playing: bool,
     is_paused: bool,
     selected_tracks: Arc<Vec<crate::library::models::Track>>,
@@ -1275,7 +1274,6 @@ impl std::hash::Hash for TrackListDependency {
         self.sort_ascending.hash(state);
         self.current_track_id.hash(state);
         self.current_track_album.hash(state);
-        self.pulse_tick.hash(state);
         self.is_playing.hash(state);
         self.is_paused.hash(state);
         self.selected_tracks.len().hash(state);
@@ -1464,16 +1462,6 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
     })
     .width(Length::Fill);
 
-    let pulse_tick = if matches!(state.playback_state, crate::audio::PlaybackState::Playing) {
-        (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            / 250) as u32
-    } else {
-        0
-    };
-
     let is_playing = matches!(state.playback_state, crate::audio::PlaybackState::Playing);
     let is_paused = matches!(state.playback_state, crate::audio::PlaybackState::Paused);
 
@@ -1481,7 +1469,6 @@ fn track_list_view(state: &AppState) -> Element<'_, Message> {
         tracks: state.tracks.clone(),
         current_track_id: state.current_track.as_ref().map(|t| t.id),
         current_track_album: state.current_track.as_ref().map(|t| t.album.clone()),
-        pulse_tick,
         is_playing,
         is_paused,
         selected_tracks: state.selected_tracks.clone(),
