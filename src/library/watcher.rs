@@ -32,7 +32,12 @@ pub fn suppress_for(secs: u64) {
     let until = now_ms().saturating_add(secs.saturating_mul(1000));
     let mut cur = SUPPRESS_UNTIL_MS.load(Ordering::Relaxed);
     while until > cur {
-        match SUPPRESS_UNTIL_MS.compare_exchange_weak(cur, until, Ordering::Relaxed, Ordering::Relaxed) {
+        match SUPPRESS_UNTIL_MS.compare_exchange_weak(
+            cur,
+            until,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
             Ok(_) => break,
             Err(v) => cur = v,
         }

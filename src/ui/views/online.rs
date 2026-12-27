@@ -123,9 +123,7 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
                 } else {
                     theme::text()
                 }),
-            text(result.artist.clone())
-                .size(11)
-                .color(theme::subtext()),
+            text(result.artist.clone()).size(11).color(theme::subtext()),
         ]
         .spacing(3)
         .width(Length::Fill),
