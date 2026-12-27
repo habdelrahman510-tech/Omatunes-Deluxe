@@ -80,6 +80,9 @@ ureq = { version = "2", features = ["json"] }
 # iced 0.13 ignores winit's Ime::Commit events, so Arabic typed via fcitx5 on
 # Wayland never reaches text inputs. Forward committed text as key presses.
 iced_winit = { path = "patches/iced_winit" }
+# iced 0.13 lays text_input out with f32::INFINITY width, which sends pure RTL
+# text to x=inf in cosmic-text 0.12. Guard RTL paragraphs with a zero-width LRM.
+iced_widget = { path = "patches/iced_widget" }
 
 [profile.release]
 opt-level = 3
