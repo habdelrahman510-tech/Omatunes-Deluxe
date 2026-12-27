@@ -4,6 +4,8 @@ use iced::widget::text::{IntoFragment, Shaping};
 use iced::widget::Text;
 
 pub fn text<'a>(fragment: impl IntoFragment<'a>) -> Text<'a> {
+    // Advanced shaping lets cosmic-text fall back from the UI font to the
+    // bundled Noto Sans Arabic for Arabic glyphs, keeping Latin in the UI font.
     Text::new(ltr_guard(fragment.into_fragment())).shaping(Shaping::Advanced)
 }
 

@@ -42,6 +42,8 @@ pub fn write_like_status(path: &Path, is_liked: bool) -> Result<()> {
 /// Atomic variant: copy → save → rename (same dir, same FS).
 /// Fixes corruption where save_to_path(&tmp) on an empty tmp would write tag-only file.
 pub fn write_like_status_atomic(path: &Path, is_liked: bool) -> Result<()> {
+    // Prevent our own tag writes from triggering watcher rescan loops.
+    crate::library::watcher::suppress_for(10);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
     let tmp = path.with_extension(format!("tmp.{}", ext));
     std::fs::copy(path, &tmp)?;
@@ -52,9 +54,15 @@ pub fn write_like_status_atomic(path: &Path, is_liked: bool) -> Result<()> {
     }
     let tag = tagged_file.primary_tag_mut().unwrap();
 
-    let rating_key = ItemKey::Unknown("RATING".to_string());
-    let like_key = ItemKey::Unknown("xLIKE".to_string());
-    tag.retain(|i| i.key() != &rating_key && i.key() != &like_key);
+    // Remove any liked/rating markers case-insensitively so stale variants
+    // (e.g. "rating"/"XLIKE") can't survive an unlike and trigger rescan loops.
+    tag.retain(|i| match i.key() {
+        ItemKey::Unknown(s) => {
+            let u = s.to_ascii_uppercase();
+            u != "RATING" && u != "XLIKE"
+        }
+        _ => true,
+    });
 
     if is_liked {
         tag.insert_unchecked(TagItem::new(
@@ -560,6 +568,8 @@ pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
 /// existing file is never clobbered: a second extraction gets a suffix, so
 /// running this on a whole album cannot quietly destroy hand-picked artwork.
 pub fn extract_cover_to_folder(path: &Path) -> Result<Option<PathBuf>> {
+    // May write a cover file next to audio; suppress watcher self-trigger.
+    crate::library::watcher::suppress_for(10);
     let Some(data) = embedded_cover(path) else {
         return Ok(None);
     };
@@ -601,6 +611,8 @@ pub fn write_tags(
     year: Option<u32>,
     lyrics: Option<&str>,
 ) -> Result<()> {
+    // Tag/cover writes inside watched roots must not trigger rescan loops.
+    crate::library::watcher::suppress_for(10);
     let mut tagged_file = Probe::open(path)?.read()?;
 
     if tagged_file.primary_tag_mut().is_none() {
@@ -724,6 +736,7 @@ pub fn write_download_tags(
 /// tags there, then rename over the original. The extension is preserved so
 /// `Probe` still recognises the format on the next read.
 fn save_tagged_file(path: &Path, mut tagged_file: lofty::file::TaggedFile) -> Result<()> {
+    crate::library::watcher::suppress_for(10);
     tagged_file.remove(lofty::tag::TagType::Id3v1);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
     let tmp = path.with_extension(format!("tmp.{}", ext));

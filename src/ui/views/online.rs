@@ -123,7 +123,9 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
                 } else {
                     theme::text()
                 }),
-            text(result.artist.clone()).size(11).color(theme::subtext()),
+            text(result.artist.clone())
+                .size(11)
+                .color(theme::subtext()),
         ]
         .spacing(3)
         .width(Length::Fill),
@@ -262,6 +264,8 @@ fn result_row<'a>(state: &AppState, index: usize, compact: bool) -> Element<'a, 
 }
 
 fn search_row(state: &AppState) -> Element<'_, Message> {
+    // iced's text_input uses Advanced shaping, so Latin stays in the UI font
+    // while cosmic-text falls back to the bundled Noto Sans Arabic for Arabic.
     row![
         text_input(
             "Search songs, albums, playlists, artists…",

@@ -999,6 +999,9 @@ pub struct AppState {
         std::sync::Mutex<std::collections::HashMap<String, iced::widget::image::Handle>>,
     pub achievements_items: Vec<AchievementItem>,
     pub is_scanning: bool,
+    pub show_scan_indicator: bool,
+    pub last_scan_finished: Option<std::time::Instant>,
+    pub pending_watch_rescan: bool,
     /// Files hovering over the window; drives the drop overlay.
     pub drag_hovered: Option<Vec<PathBuf>>,
     /// Files dropped since the last timer tick, flushed in one batch.
@@ -1352,6 +1355,9 @@ impl AppState {
             achievements_cover_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             achievements_items: Vec::new(),
             is_scanning: true,
+            show_scan_indicator: true,
+            last_scan_finished: None,
+            pending_watch_rescan: false,
             drag_hovered: None,
             pending_drops: Vec::new(),
         };
@@ -1995,9 +2001,10 @@ impl AppState {
 
                 // Filesystem watcher: one debounced signal per burst of
                 // changes. Rescans are incremental, so this is cheap.
-                let mut library_changed = false;
-                while self.watch_rx.try_recv().is_ok() {
-                    library_changed = true;
+                let watch_signal = self.watch_rx.try_recv().is_ok();
+                if watch_signal {
+                    // Drain any extra bursts so we only schedule one scan.
+                    while self.watch_rx.try_recv().is_ok() {}
                 }
                 // Files dropped since the last tick become one action.
                 if !self.pending_drops.is_empty() {
@@ -2005,8 +2012,36 @@ impl AppState {
                     tasks.push(self.handle_drops(dropped));
                 }
 
-                if library_changed && !self.is_scanning {
+                let cooldown_ready = !crate::library::watcher::is_suppressed()
+                    && self
+                        .last_scan_finished
+                        .map(|t| t.elapsed() >= std::time::Duration::from_secs(8))
+                        .unwrap_or(true);
+                let can_scan_now = !self.is_scanning && cooldown_ready;
+
+                if watch_signal && can_scan_now {
+                    self.pending_watch_rescan = false;
                     self.is_scanning = true;
+                    // Silent: watcher rescans are background housekeeping.
+                    self.show_scan_indicator = false;
+                    let roots = crate::config::get().music_paths();
+                    tasks.push(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || scan_roots(&roots))
+                                .await
+                                .unwrap_or_default()
+                        },
+                        Message::LibraryScanned,
+                    ));
+                } else if watch_signal && !self.is_scanning {
+                    // In cooldown/suppressed window: defer so a real external change
+                    // is not lost, but don't thrash rescans.
+                    self.pending_watch_rescan = true;
+                    self.show_scan_indicator = false;
+                } else if self.pending_watch_rescan && can_scan_now {
+                    self.pending_watch_rescan = false;
+                    self.is_scanning = true;
+                    self.show_scan_indicator = false;
                     let roots = crate::config::get().music_paths();
                     tasks.push(Task::perform(
                         async move {
@@ -2686,11 +2721,14 @@ impl AppState {
                 } else if is_playing {
                     // Defer until safe: TrackEnded/advance/Stop/Seek/exit
                     crate::library::pending::queue(track.path.clone(), liked);
-                } else if let Err(e) =
-                    crate::library::scanner::write_like_status_atomic(&track.path, liked)
-                {
-                    eprintln!("Failed to write like status to file: {e}");
-                    crate::library::pending::queue(track.path.clone(), liked);
+                } else {
+                    crate::library::watcher::suppress_for(10);
+                    if let Err(e) =
+                        crate::library::scanner::write_like_status_atomic(&track.path, liked)
+                    {
+                        eprintln!("Failed to write like status to file: {e}");
+                        crate::library::pending::queue(track.path.clone(), liked);
+                    }
                 }
                 Task::none()
             }
@@ -2912,6 +2950,7 @@ impl AppState {
 
             Message::CancelTagEditor => {
                 if let Some(state) = self.show_tag_editor.take() {
+                    crate::library::watcher::suppress_for(10);
                     for (_, original_track) in state.original_tracks {
                         let res = crate::library::write_tags(
                             &original_track.path,
@@ -3182,6 +3221,7 @@ impl AppState {
             }
 
             Message::ExtractCover(path) => {
+                crate::library::watcher::suppress_for(10);
                 match crate::library::scanner::extract_cover_to_folder(&path) {
                     Ok(Some(dest)) => self.push_toast(
                         "Cover saved",
@@ -3419,6 +3459,7 @@ impl AppState {
                         }
                         written += 1;
 
+                        crate::library::watcher::suppress_for(10);
                         let res = crate::library::write_tags(
                             &track.path,
                             title,
@@ -3929,6 +3970,10 @@ impl AppState {
 
             Message::LibraryScanned(tracks) => {
                 self.is_scanning = false;
+                self.show_scan_indicator = false;
+                self.last_scan_finished = Some(std::time::Instant::now());
+                // Drop watcher noise produced by our own reconciliation/tag writes.
+                while self.watch_rx.try_recv().is_ok() {}
                 crate::library::save_cache(&tracks);
                 let had_existing_tracks = !self.all_tracks.is_empty();
                 self.all_tracks = Arc::new(tracks);
@@ -3981,14 +4026,11 @@ impl AppState {
                         {
                             t.liked = db_liked;
                         }
-                        if is_playing {
-                            crate::library::pending::queue(path, db_liked);
-                        } else if let Err(e) =
-                            crate::library::scanner::write_like_status_atomic(&path, db_liked)
-                        {
-                            eprintln!("reconciliation write failed for {}: {}", path.display(), e);
-                            crate::library::pending::queue(path, db_liked);
-                        }
+                        // Defer the file-tag mirror. Writing here would touch real
+                        // audio files and make the library watcher trigger another scan
+                        // (the "updating library" loop). The pending queue is flushed on
+                        // track changes and on exit.
+                        crate::library::pending::queue(path, db_liked);
                     }
                     self.write_current_liked_status();
                 }
@@ -4141,7 +4183,13 @@ impl AppState {
             }
 
             Message::RescanLibrary => {
+                if self.is_scanning {
+                    return Task::none();
+                }
                 self.is_scanning = true;
+                self.show_scan_indicator = true;
+                self.pending_watch_rescan = false;
+                crate::library::watcher::suppress_for(10);
                 let roots = crate::config::get().music_paths();
                 Task::perform(
                     async move {
@@ -6166,6 +6214,7 @@ impl AppState {
                         // The file now behaves like any other library track:
                         // scan it so like, shuffle, queue, MPRIS and the tag
                         // editor all see the same audio file.
+                        crate::library::watcher::suppress_for(10);
                         tasks.push(Task::done(Message::RescanLibrary));
                     }
                     Err(error) => {
@@ -6738,6 +6787,7 @@ impl AppState {
 
                     if cfg.music_paths() != old_roots {
                         self.is_scanning = true;
+                        self.show_scan_indicator = true;
                         let new_roots = cfg.music_paths();
                         return Task::perform(
                             async move {
@@ -8666,7 +8716,7 @@ impl AppState {
             view_stack = view_stack.push(toasts_overlay);
         }
 
-        if self.is_scanning {
+        if self.is_scanning && self.show_scan_indicator {
             let scanning_card = container(
                 row![
                     text(crate::ui::icons::ICON_REPEAT)
@@ -8701,12 +8751,12 @@ impl AppState {
             let scanning_overlay = container(scanning_card)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Center)
+                .align_x(iced::alignment::Horizontal::Right)
                 .align_y(iced::alignment::Vertical::Bottom)
                 .padding(iced::Padding {
                     top: 0.0,
-                    right: 0.0,
-                    bottom: 24.0,
+                    right: 24.0,
+                    bottom: 68.0,
                     left: 0.0,
                 });
 

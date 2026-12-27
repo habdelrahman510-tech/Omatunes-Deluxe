@@ -47,6 +47,7 @@ pub fn flush_one(path: &PathBuf) -> bool {
         Some(v) => v,
         None => return false,
     };
+    crate::library::watcher::suppress_for(10);
     if let Err(e) = crate::library::scanner::write_like_status_atomic(path, liked) {
         eprintln!("pending flush failed for {}: {}", path.display(), e);
         // Re-queue on failure so it can be retried next scan/exit
