@@ -76,6 +76,11 @@ env_logger = "0.11"
 log = "0.4"
 ureq = { version = "2", features = ["json"] }
 
+[patch.crates-io]
+# iced 0.13 ignores winit's Ime::Commit events, so Arabic typed via fcitx5 on
+# Wayland never reaches text inputs. Forward committed text as key presses.
+iced_winit = { path = "patches/iced_winit" }
+
 [profile.release]
 opt-level = 3
 lto = true
