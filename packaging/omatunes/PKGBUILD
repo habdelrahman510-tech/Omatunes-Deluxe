@@ -10,7 +10,7 @@ depends=('glibc' 'gcc-libs' 'alsa-lib' 'opus' 'wayland' 'libxkbcommon' 'fontconf
 makedepends=('cargo' 'rust' 'pkgconf')
 conflicts=('omatunes-bin')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('54935092dd51f4d5f87b35610bf1029cfac4c2071de4a33e7236127694be7e8d')
+sha256sums=('6ea35027db4d0e91f9e4f845092296452121f266362cfacae65d959061219caa')
 
 build() {
   cd "Omatunes-Deluxe-$pkgver"

@@ -1,6 +1,6 @@
 pkgbase = omatunes
 	pkgdesc = Native Wayland music player for Omarchy, with a 10-band parametric equalizer and Arabic/RTL support
-	pkgver = 2.0.2
+	pkgver = 2.0.3
 	pkgrel = 1
 	url = https://github.com/habdelrahman510-tech/Omatunes-Deluxe
 	arch = x86_64
@@ -19,7 +19,7 @@ pkgbase = omatunes
 	depends = vulkan-icd-loader
 	depends = hicolor-icon-theme
 	conflicts = omatunes-bin
-	source = omatunes-2.0.2.tar.gz::https://github.com/habdelrahman510-tech/Omatunes-Deluxe/archive/v2.0.2.tar.gz
-	sha256sums = 54935092dd51f4d5f87b35610bf1029cfac4c2071de4a33e7236127694be7e8d
+	source = omatunes-2.0.3.tar.gz::https://github.com/habdelrahman510-tech/Omatunes-Deluxe/archive/v2.0.3.tar.gz
+	sha256sums = 6ea35027db4d0e91f9e4f845092296452121f266362cfacae65d959061219caa
 
 pkgname = omatunes
